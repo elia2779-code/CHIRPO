@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: chat
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Falta la variable POSTGRES_PASSWORD}
       POSTGRES_DB: chat
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -23,8 +23,8 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://chat:${POSTGRES_PASSWORD}@db:5432/chat
-      JWT_SECRET: ${JWT_SECRET}
-      TURN_HOST: ${DOMAIN}
+      JWT_SECRET: ${JWT_SECRET:?Falta la variable JWT_SECRET}
+      TURN_HOST: ${DOMAIN:?Falta la variable DOMAIN}
       TURN_SECRET: ${TURN_SECRET}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
     volumes:
@@ -44,7 +44,7 @@ services:
       - --listening-port=3478
       - --fingerprint
       - --use-auth-secret
-      - --static-auth-secret=${TURN_SECRET}
+      - --static-auth-secret=${TURN_SECRET:?Falta la variable TURN_SECRET}
       - --realm=${DOMAIN}
       - --min-port=49160
       - --max-port=49200
