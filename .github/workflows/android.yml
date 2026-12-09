@@ -16,9 +16,14 @@ on:
       - "mobile/**"
       - ".github/workflows/android.yml"
 
+permissions:
+  contents: write # para publicar la actualización en Releases
+
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     defaults:
       run:
         working-directory: mobile
@@ -34,6 +39,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Número de versión
+        run: |
+          echo "APP_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=1.0.$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
       - name: Instalar dependencias
         run: npm install --no-audit --no-fund
 
@@ -46,6 +56,8 @@ jobs:
         env:
           # Secreto opcional con el google-services.json de Firebase (notificaciones con la app cerrada)
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          # Secreto con la llave de firma: siempre la misma firma = los teléfonos pueden actualizar encima
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           npx cap add android
           node scripts/prepare-android.mjs
@@ -62,3 +74,17 @@ jobs:
         with:
           name: chat-apk
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+
+      # Publica la APK como "release" para que los teléfonos la encuentren y se actualicen solos
+      - name: Publicar actualización
+        if: env.HAS_KEYSTORE == 'true' && github.ref == 'refs/heads/main'
+        working-directory: mobile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.head_commit.message || 'Mejoras y correcciones' }}
+        run: |
+          TAG="v$APP_VERSION_NAME"
+          cp android/app/build/outputs/apk/debug/app-debug.apk chirpo.apk
+          FIRST_LINE=$(printf '%s' "$NOTES" | head -n 1)
+          node -e "require('fs').writeFileSync('version.json', JSON.stringify({ versionCode: +process.env.APP_VERSION_CODE, versionName: process.env.APP_VERSION_NAME, apkUrl: 'https://github.com/' + process.env.GITHUB_REPOSITORY + '/releases/download/$TAG/chirpo.apk', notes: process.argv[1] }))" "$FIRST_LINE"
+          gh release create "$TAG" chirpo.apk version.json --title "CHIRPO $APP_VERSION_NAME" --notes "$FIRST_LINE" --latest

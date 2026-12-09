@@ -3,12 +3,14 @@
 // - Todos los miembros ven quién lo tiene encendido.
 // - Solo habla una persona a la vez (como un radio real): el servidor da el turno.
 // - El audio viaja en pedacitos por Socket.IO y solo llega a quien lo tiene encendido.
-import { isMember, memberIds } from './db.js';
+import { q, isMember, memberIds } from './db.js';
+import { pushToUsers } from './push.js';
 
 const channels = new Map();   // chatId -> Map(userId -> socketId)
 const floor = new Map();      // chatId -> { userId, socketId, timer }
 const MAX_TALK_MS = 60_000;   // máximo por turno
 const MAX_CHUNK = 16 * 1024;
+const lastAlert = new Map(); // "chatId:userId" -> hora del último aviso (para no avisar de más)
 
 export function setupWalkie(io) {
   const stateOf = (chatId) => ({
@@ -42,6 +44,31 @@ export function setupWalkie(io) {
     await broadcast(chatId);
   }
 
+  // Avisa a los demás del chat que alguien encendió el walkie (dentro de la app y con notificación)
+  async function alertStarted(chatId, userId) {
+    const key = `${chatId}:${userId}`;
+    const now = Date.now();
+    if (now - (lastAlert.get(key) || 0) < 60_000) return; // máximo un aviso por minuto
+    lastAlert.set(key, now);
+    const { rows } = await q(
+      `SELECT c.is_group, c.name, u.display_name FROM chats c, users u WHERE c.id=$1 AND u.id=$2`,
+      [chatId, userId]
+    );
+    if (!rows[0]) return;
+    const name = rows[0].display_name;
+    const listening = channels.get(chatId) || new Map();
+    const others = (await memberIds(chatId)).filter((id) => id !== userId);
+    for (const uid of others) io.to(`user:${uid}`).emit('walkie:started', { chatId, userId, name });
+    // Notificación solo a quien todavía no lo tiene encendido en ese chat
+    const toNotify = others.filter((id) => !listening.has(id));
+    await pushToUsers(toNotify, {
+      type: 'walkie',
+      chatId,
+      title: rows[0].is_group ? rows[0].name : name,
+      body: rows[0].is_group ? `${name} encendió el walkie del grupo` : `${name} encendió el walkie contigo`,
+    }, 600);
+  }
+
   return function onConnection(socket) {
     const me = socket.user.id;
 
@@ -62,10 +89,12 @@ export function setupWalkie(io) {
       const ch = channels.get(chatId) || new Map();
       const prevSocket = ch.get(me);
       if (prevSocket && prevSocket !== socket.id) io.to(prevSocket).emit('walkie:off', { chatId, reason: 'other-device' });
+      const wasOn = ch.has(me);
       ch.set(me, socket.id);
       channels.set(chatId, ch);
       reply(stateOf(chatId));
       await broadcast(chatId);
+      if (!wasOn) alertStarted(chatId, me).catch(console.error);
     });
 
     socket.on('walkie:off', async ({ chatId } = {}) => {

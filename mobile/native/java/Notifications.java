@@ -24,6 +24,7 @@ public class Notifications {
     static final String CH_MESSAGES = "messages";
     static final String CH_CALLS = "calls_v1";
     static final String CH_WALKIE = "walkie";
+    static final String CH_WALKIE_ALERTS = "walkie_alerts";
 
     static final String EXTRA_ACTION = "chirpoAction";
     static final String EXTRA_CHAT = "chatId";
@@ -53,6 +54,10 @@ public class Notifications {
             .build());
         calls.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(calls);
+
+        NotificationChannel walkieAlerts = new NotificationChannel(CH_WALKIE_ALERTS, "Avisos del walkie", NotificationManager.IMPORTANCE_HIGH);
+        walkieAlerts.setDescription("Cuando alguien enciende el walkie contigo");
+        nm.createNotificationChannel(walkieAlerts);
 
         NotificationChannel walkie = new NotificationChannel(CH_WALKIE, "Walkie-talkie", NotificationManager.IMPORTANCE_LOW);
         walkie.setDescription("Walkie encendido en segundo plano");
@@ -100,6 +105,28 @@ public class Notifications {
             .setContentIntent(open)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setGroup("chirpo_messages")
+            .build();
+        try { NotificationManagerCompat.from(c).notify(id, n); } catch (SecurityException ignored) {}
+    }
+
+    // ---------- Alguien encendió el walkie ----------
+
+    static void showWalkieAlert(Context c, String chatId, String title, String body) {
+        createChannels(c);
+        if (chatId == null) chatId = "0";
+        int id = 6000 + Math.abs(chatId.hashCode() % 100000);
+        PendingIntent open = PendingIntent.getActivity(c, id, appIntent(c, "openChat", chatId, null), flags());
+        Notification n = new NotificationCompat.Builder(c, CH_WALKIE_ALERTS)
+            .setSmallIcon(R.drawable.ic_stat_chirpo)
+            .setColor(0xFFF97316)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setTimeoutAfter(10 * 60 * 1000)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setGroup("chirpo_messages")
             .build();

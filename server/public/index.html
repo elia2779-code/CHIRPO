@@ -81,6 +81,16 @@
           <div id="notif-card" class="card">
             <b>Notificaciones</b>
             <small id="notif-status" class="hint"></small>
+            <div id="perm-list" class="perm-list hidden">
+              <div class="perm"><span>Mostrar notificaciones</span><button id="perm-notif"></button></div>
+              <div class="perm"><span>Llamadas a pantalla completa</span><button id="perm-full"></button></div>
+              <div class="perm"><span>Sin límite de batería <small>(walkie y llamadas con el celular bloqueado)</small></span><button id="perm-battery"></button></div>
+            </div>
+          </div>
+          <div id="update-card" class="card hidden">
+            <b>Versión de la app</b>
+            <small id="app-version" class="hint"></small>
+            <button id="btn-update" class="primary">Buscar actualización</button>
           </div>
           <button id="btn-logout" class="danger-btn">Cerrar sesión</button>
           <p class="hint center">CHIRPO</p>
@@ -112,6 +122,11 @@
         </div>
       </header>
       <div id="messages" class="messages"></div>
+      <div id="walkie-invite" class="walkie-invite hidden">
+        <svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>
+        <span id="wi-text"></span>
+        <button id="wi-on">Encender</button>
+      </div>
       <div id="walkie-panel" class="walkie hidden">
         <div class="walkie-top">
           <span class="walkie-label"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg> Walkie-talkie</span>
@@ -209,6 +224,13 @@
         <svg viewBox="0 0 24 24"><path d="M12 9c-1.6 0-3.1.25-4.6.7v3.1a1 1 0 0 1-.55.9 11.5 11.5 0 0 0-2.7 1.9 1 1 0 0 1-1.4 0L.3 13.1a1 1 0 0 1 0-1.4A17 17 0 0 1 12 7a17 17 0 0 1 11.7 4.7 1 1 0 0 1 0 1.4l-2.5 2.5a1 1 0 0 1-1.4 0 11 11 0 0 0-2.7-1.9 1 1 0 0 1-.55-.9V9.7A15 15 0 0 0 12 9z"/></svg>
       </button>
     </div>
+  </div>
+
+  <!-- Avisos cortos (ej. "María encendió el walkie") -->
+  <div id="toast" class="toast hidden" role="status">
+    <svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>
+    <span id="toast-text"></span>
+    <button id="toast-btn">Abrir</button>
   </div>
 
   <!-- Visor de imágenes -->

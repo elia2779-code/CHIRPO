@@ -23,6 +23,9 @@ public class ChirpoMessagingService extends FirebaseMessagingService {
                     Notifications.showIncomingCall(this, d.get("callId"), d.get("chatId"), d.get("fromName"), "1".equals(d.get("video")));
                 }
                 break;
+            case "walkie":
+                if (!MainActivity.visible) Notifications.showWalkieAlert(this, d.get("chatId"), d.get("title"), d.get("body"));
+                break;
             case "call_end":
                 Notifications.cancelCall(this, d.get("callId"));
                 break;

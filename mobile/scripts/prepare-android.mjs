@@ -40,6 +40,9 @@ if (!manifest.includes('RECORD_AUDIO')) {
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Actualizarse sola y pedir que no la duerma el ahorro de batería -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />`
   );
@@ -77,7 +80,45 @@ if (gs && gs.trim()) {
   console.log('Sin google-services.json: la APK funciona pero sin avisos con la app cerrada');
 }
 
-// 4) Colores
+// 4) Versión, firma fija y actualizaciones automáticas
+//    APP_VERSION_CODE: número que sube en cada compilación (lo pone GitHub Actions)
+//    ANDROID_KEYSTORE_BASE64: llave de firma (secreto de GitHub). Siempre la misma llave = se puede actualizar encima.
+const versionCode = Number(process.env.APP_VERSION_CODE || 1);
+const versionName = process.env.APP_VERSION_NAME || '1.0';
+gradle = fs.readFileSync(gradlePath, 'utf8')
+  .replace(/versionCode \d+/, `versionCode ${versionCode}`)
+  .replace(/versionName "[^"]*"/, `versionName "${versionName}"`);
+const keystore = (process.env.ANDROID_KEYSTORE_BASE64 || '').replace(/\s+/g, '');
+if (keystore) {
+  fs.writeFileSync('android/app/chirpo.keystore', Buffer.from(keystore, 'base64'));
+  if (!gradle.includes('signingConfigs')) {
+    gradle = gradle.replace(/(\n\s*buildTypes \{)/, `
+    signingConfigs {
+        chirpo {
+            storeFile file('chirpo.keystore')
+            storePassword 'chirpo-store'
+            keyAlias 'chirpo'
+            keyPassword 'chirpo-store'
+        }
+    }$1
+        debug {
+            signingConfig signingConfigs.chirpo
+        }`);
+  }
+  console.log(`Firma fija activada (versión ${versionName}, código ${versionCode})`);
+} else {
+  console.log('Sin llave de firma: cada APK sale con una firma distinta (no se puede actualizar encima)');
+}
+fs.writeFileSync(gradlePath, gradle);
+const repo = process.env.GITHUB_REPOSITORY;
+const updateUrl = keystore && repo ? `https://github.com/${repo}/releases/latest/download/version.json` : '';
+fs.writeFileSync(`${main}/res/values/chirpo.xml`, `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chirpo_update_url" translatable="false">${updateUrl}</string>
+</resources>
+`);
+
+// 5) Colores
 fs.writeFileSync(`${main}/res/values/colors.xml`, `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="colorPrimary">#F97316</color>
@@ -86,7 +127,7 @@ fs.writeFileSync(`${main}/res/values/colors.xml`, `<?xml version="1.0" encoding=
 </resources>
 `);
 
-// 5) Íconos y pantalla de inicio
+// 6) Íconos y pantalla de inicio
 const ORANGE = '#f97316';
 const BUBBLE = '<path fill="#fff" d="M256 112c-82 0-148 60-148 134 0 30 11 58 30 80l-16 64 68-26c20 10 42 16 66 16 82 0 148-60 148-134s-66-134-148-134zm-70 156a22 22 0 1 1 0-44 22 22 0 0 1 0 44zm70 0a22 22 0 1 1 0-44 22 22 0 0 1 0 44zm70 0a22 22 0 1 1 0-44 22 22 0 0 1 0 44z"/>';
 const svg = (size, bg, scale) => {

@@ -201,3 +201,21 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; }
 #info-name { margin-top: 8px; }
 #info-about { margin: 4px 0 8px; color: var(--text); }
 #info-members { width: 100%; text-align: left; border-top: 1px solid var(--line); }
+
+/* ===== Avisos del walkie ===== */
+.walkie-invite { flex: none; display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: #ffedd5; color: #9a3412; border-top: 1px solid #fed7aa; font-size: 14px; }
+.walkie-invite svg { width: 20px; height: 20px; flex: none; }
+.walkie-invite span { flex: 1; min-width: 0; }
+.walkie-invite button { background: var(--accent); color: #fff; border-radius: 16px; padding: 6px 14px; font-weight: 500; flex: none; }
+.toast { position: fixed; left: 50%; top: 72px; transform: translateX(-50%); z-index: 50; display: flex; align-items: center; gap: 10px;
+  background: #7c2d12; color: #fff; padding: 10px 12px 10px 14px; border-radius: 14px; box-shadow: 0 6px 20px #0004; width: min(92vw, 440px); font-size: 14px; }
+.toast svg { width: 20px; height: 20px; flex: none; }
+.toast span { flex: 1; }
+.toast button { background: #fff; color: #9a3412; border-radius: 14px; padding: 5px 12px; font-weight: 500; flex: none; }
+
+/* ===== Permisos ===== */
+.perm-list { display: flex; flex-direction: column; gap: 10px; }
+.perm { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; }
+.perm small { display: block; color: var(--muted); font-size: 12px; }
+.perm button { flex: none; border-radius: 16px; padding: 6px 12px; font-size: 13px; font-weight: 500; background: var(--accent); color: #fff; }
+.perm button.ok { background: #dcfce7; color: #15803d; }

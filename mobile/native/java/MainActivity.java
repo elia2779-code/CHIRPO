@@ -82,6 +82,7 @@ public class MainActivity extends BridgeActivity {
         visible = true;
         ChirpoPlugin.emitAppState(true);
         Notifications.clearMessages(this);
+        Updater.autoCheck(this);
     }
 
     @Override

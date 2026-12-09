@@ -1,8 +1,17 @@
 package com.chatapp.walkie;
 
+import android.Manifest;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.PowerManager;
+import android.provider.Settings;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -162,6 +171,78 @@ public class ChirpoPlugin extends Plugin {
             MainActivity a = (MainActivity) getActivity();
             a.runOnUiThread(() -> a.setCallMode(false));
         }
+        call.resolve();
+    }
+
+    // ---------- Permisos (pantalla de Ajustes) ----------
+
+    @PluginMethod
+    public void getPermissions(PluginCall call) {
+        Context c = getContext();
+        JSObject o = new JSObject();
+        o.put("notifications", NotificationManagerCompat.from(c).areNotificationsEnabled());
+        boolean fullScreen = true;
+        if (Build.VERSION.SDK_INT >= 34) fullScreen = c.getSystemService(NotificationManager.class).canUseFullScreenIntent();
+        o.put("fullScreen", fullScreen);
+        PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+        o.put("battery", Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(c.getPackageName()));
+        if (getActivity() != null) {
+            o.put("version", Updater.currentVersionName(getActivity()));
+            o.put("updates", !Updater.updateUrl(getActivity()).isEmpty());
+        }
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void requestNotifications(PluginCall call) {
+        Context c = getContext();
+        SharedPreferences p = prefs(c);
+        boolean granted = Build.VERSION.SDK_INT < 33
+            || ActivityCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        if (!granted && !p.getBoolean("askedNotif", false) && getActivity() != null) {
+            // Primera vez: Android muestra su ventanita de "Permitir"
+            p.edit().putBoolean("askedNotif", true).apply();
+            ActivityCompat.requestPermissions(getActivity(), new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1001);
+        } else {
+            // Ya se negó antes: abrir los ajustes de notificaciones de la app
+            Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, c.getPackageName());
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void openFullScreenSettings(PluginCall call) {
+        Context c = getContext();
+        Intent i = Build.VERSION.SDK_INT >= 34
+            ? new Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + c.getPackageName()))
+            : new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, c.getPackageName());
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        c.startActivity(i);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void requestBatteryExemption(PluginCall call) {
+        Context c = getContext();
+        try {
+            Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + c.getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+        } catch (Exception e) {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + c.getPackageName()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+        }
+        call.resolve();
+    }
+
+    // ---------- Actualizaciones de la APK ----------
+
+    @PluginMethod
+    public void checkUpdate(PluginCall call) {
+        if (getActivity() != null) Updater.check(getActivity(), true);
         call.resolve();
     }
 

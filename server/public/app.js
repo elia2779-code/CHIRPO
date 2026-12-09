@@ -810,11 +810,19 @@ const W = {
       }
       this.refresh();
     });
+    sk.on('walkie:started', ({ chatId, userId, name }) => {
+      if (userId === S.me.id || chatId === this.chatId) return;
+      const chat = S.chats.get(chatId);
+      const who = (name || 'Alguien').split(' ')[0];
+      this.beep(1250, 0.06);
+      toast(chat?.isGroup ? `${who} encendió el walkie en ${chatTitle(chat)}` : `${who} encendió el walkie contigo`, 'Abrir', () => openChat(chatId));
+    });
     sk.on('walkie:off', ({ chatId }) => { if (chatId === this.chatId) { this.stopLocal(); this.refresh(); } });
     sk.on('walkie:audio', (meta, chunk) => { if (meta.chatId === this.chatId) this.play(chunk); });
 
     $('btn-walkie').onclick = () => (this.chatId === S.current ? this.off() : this.on(S.current));
     $('walkie-off').onclick = () => this.off();
+    $('wi-on').onclick = () => S.current && this.on(S.current);
     $('wb-off').onclick = () => this.off();
     $('wb-open').onclick = () => this.chatId && openChat(this.chatId);
     const ptt = $('ptt');
@@ -997,6 +1005,16 @@ const W = {
     const here = !!chat && this.chatId === chat.id;
     $('btn-walkie').classList.toggle('on', here);
     $('walkie-panel').classList.toggle('hidden', !here);
+    // En otro chat: avisar si alguien de aquí tiene el walkie encendido
+    const othersHere = chat ? this.othersOn(chat.id) : [];
+    $('walkie-invite').classList.toggle('hidden', here || !othersHere.length);
+    if (!here && othersHere.length) {
+      const names = othersHere.map((id) => (chat.members.find((m) => m.id === id)?.displayName || '').split(' ')[0]).filter(Boolean);
+      $('wi-text').textContent = names.length === 1
+        ? `${names[0]} tiene el walkie encendido`
+        : `${names.slice(0, 2).join(' y ')}${names.length > 2 ? ` y ${names.length - 2} más` : ''} tienen el walkie encendido`;
+      $('wi-on').textContent = this.chatId ? 'Cambiar aquí' : 'Encender';
+    }
     if (!here) return;
     // Quién lo tiene encendido
     const on = new Set(st?.on || []);
@@ -1042,7 +1060,10 @@ if (Native) document.documentElement.classList.add('native');
 async function startNative() {
   Native.on('appState', ({ visible }) => {
     S.nativeVisible = !!visible;
-    if (visible) { markRead(); renderChatList(); if (W.chatId) W.keepAwake(); }
+    if (visible) {
+      markRead(); renderChatList(); if (W.chatId) W.keepAwake();
+      if (!$('settings').classList.contains('hidden')) renderPermissions();
+    }
   });
   Native.on('walkieAction', ({ action }) => {
     if (action === 'off') return W.off();
@@ -1056,6 +1077,11 @@ async function startNative() {
   } catch {}
   registerPush();
   handleLaunch(await Native.call('consumeLaunchAction').catch(() => null));
+  // Si las notificaciones están apagadas, ofrecer activarlas
+  try {
+    const p = await Native.call('getPermissions');
+    if (!p.notifications) setTimeout(() => toast('Activa las notificaciones para recibir mensajes, llamadas y avisos del walkie', 'Activar', () => Native.call('requestNotifications')), 1500);
+  } catch {}
 }
 
 async function registerPush() {
@@ -1086,6 +1112,17 @@ function handleLaunch(a) {
   if (a.action === 'showCall' && a.callId) {
     S.socket?.connected && S.socket.emit('call:pending', null, (list) => (list || []).forEach((d) => Call.onOffer(d)));
   }
+}
+
+// Aviso corto arriba de la pantalla
+let toastTimer;
+function toast(text, btnText, onClick) {
+  $('toast-text').textContent = text;
+  $('toast-btn').textContent = btnText || 'OK';
+  $('toast-btn').onclick = () => { $('toast').classList.add('hidden'); onClick?.(); };
+  $('toast').classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 6000);
 }
 
 // ======================= Perfil y ajustes =======================
@@ -1126,9 +1163,32 @@ function renderSettings(fillForm) {
   renderNotifStatus();
 }
 
+// En la APK: estado de cada permiso con su botón para activarlo
+async function renderPermissions() {
+  if (!Native) return;
+  let p;
+  try { p = await Native.call('getPermissions'); } catch { return; }
+  S.perms = p;
+  $('perm-list').classList.remove('hidden');
+  const set = (id, ok, label) => { const b = $(id); b.textContent = ok ? 'Activado' : label; b.classList.toggle('ok', ok); b.disabled = ok; };
+  set('perm-notif', p.notifications, 'Activar');
+  set('perm-full', p.fullScreen, 'Permitir');
+  set('perm-battery', p.battery, 'Permitir');
+  $('update-card').classList.remove('hidden');
+  $('app-version').textContent = `Versión ${p.version || '?'}` + (p.updates ? ' · se actualiza sola' : ' · actualizaciones automáticas no configuradas');
+  $('btn-update').classList.toggle('hidden', !p.updates);
+}
+if (Native) {
+  $('perm-notif').onclick = () => Native.call('requestNotifications');
+  $('perm-full').onclick = () => Native.call('openFullScreenSettings');
+  $('perm-battery').onclick = () => Native.call('requestBatteryExemption');
+  $('btn-update').onclick = () => Native.call('checkUpdate');
+}
+
 function renderNotifStatus() {
   const el = $('notif-status');
   if (!el) return;
+  renderPermissions();
   if (Native) el.textContent = S.pushToken ? 'Activadas: te llegan mensajes y llamadas aunque la app esté cerrada.' : 'Solo mientras la app está abierta o con el walkie encendido. (El servidor todavía no tiene Firebase configurado.)';
   else el.textContent = 'En el navegador te avisamos mientras la página esté abierta. Para avisos con la app cerrada instala la APK.';
 }
