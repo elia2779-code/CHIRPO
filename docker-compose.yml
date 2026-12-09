@@ -29,25 +29,9 @@ services:
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
     volumes:
       - uploads:/data/uploads
-    # Si ya usas Nginx Proxy Manager o Traefik en lugar de Caddy, quita el servicio "caddy"
-    # y descomenta estas dos líneas para que tu proxy apunte a http://IP-DEL-SERVIDOR:3000
-    # ports:
-    #   - "3000:3000"
-
-  # HTTPS automático (Let's Encrypt) y proxy hacia la app
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    depends_on: [app]
+    # Tu proxy (Nginx) apunta a http://IP-DEL-SERVIDOR:3090 con WebSockets activados
     ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    # Configuración en una sola línea (sin archivos), así funciona igual en Portainer
-    command: caddy reverse-proxy --from ${DOMAIN} --to app:3000
-    volumes:
-      - caddy_data:/data
-      - caddy_config:/config
+      - "${APP_PORT:-3090}:3000"
 
   # Servidor TURN/STUN para que las llamadas conecten en cualquier red
   # Usa la red del host porque necesita un rango grande de puertos UDP.
@@ -77,5 +61,3 @@ services:
 volumes:
   pgdata:
   uploads:
-  caddy_data:
-  caddy_config:

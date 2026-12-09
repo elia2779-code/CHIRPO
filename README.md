@@ -18,7 +18,7 @@ App de chat tipo WhatsApp en color naranja: app web, **APK para Android** y serv
 
 ```
 chatapp/
-├── docker-compose.yml   # db + app + caddy + coturn
+├── docker-compose.yml   # db + app + coturn (el HTTPS lo pone tu Nginx)
 ├── .env.example         # configuración
 ├── .github/workflows/android.yml   # compila la APK en GitHub
 ├── mobile/              # app Android (Capacitor); el proyecto se genera al compilar
@@ -80,16 +80,16 @@ Portainer instala el stack directo desde tu repositorio de GitHub (el mismo que 
    | `MAX_UPLOAD_MB` | `25` |
 
 6. Clic en **Deploy the stack**. La primera vez tarda un par de minutos porque construye la imagen de la app.
-7. Revisa en **Containers** que `chat-db-1`, `chat-app-1`, `chat-caddy-1` y `chat-coturn-1` estén en verde. Abre los logs de `chat-app-1`: debe decir "Servidor escuchando en el puerto 3000".
+7. Revisa en **Containers** que `db`, `app` y `coturn` estén en verde. Abre los logs de `app`: debe decir "Servidor escuchando en el puerto 3000".
 8. Abre `https://chat.midominio.com`.
 
 **Para actualizar** después de subir cambios a GitHub: abre el stack → **Pull and redeploy** (activa "Re-pull image and redeploy"). Los datos no se borran.
 
-**Si ya tienes Nginx Proxy Manager, Traefik u otro proxy usando los puertos 80/443:** en `docker-compose.yml` borra el servicio `caddy` (y `caddy_data`/`caddy_config` en `volumes`), descomenta `ports: - "3000:3000"` en `app`, y en tu proxy crea un host para tu dominio que apunte a `http://IP-DEL-SERVIDOR:3000` con **WebSockets activados** y SSL. Sigues necesitando los puertos de coturn abiertos.
+**Proxy HTTPS:** este stack no incluye proxy. La app escucha en el puerto `3090` del servidor (cámbialo con la variable `APP_PORT`). En tu Nginx / Nginx Proxy Manager crea un host para tu dominio que apunte a `http://IP-DEL-SERVIDOR:3090`, con **WebSockets activados**, certificado SSL y `client_max_body_size 30m;` para que se puedan subir fotos y audios. Los puertos de coturn (`3478` TCP/UDP y `49160-49200` UDP) van directo al servidor, no por Nginx.
 
 ## Probar en tu computadora
 
-Pon `DOMAIN=localhost` en `.env` y corre `docker compose up -d --build`. Abre `https://localhost` y acepta el aviso del certificado (Caddy crea uno local). Usa dos navegadores, o una ventana normal y otra de incógnito, para tener dos usuarios.
+Pon `DOMAIN=localhost` en `.env`, corre `docker compose up -d --build` y abre `http://localhost:3090` (en localhost el navegador permite micrófono y cámara sin HTTPS). Usa dos navegadores, o una ventana normal y otra de incógnito, para tener dos usuarios.
 
 > La cámara y el micrófono solo funcionan con HTTPS (o en `localhost`). Para probar con el celular necesitas el servidor con dominio real.
 
