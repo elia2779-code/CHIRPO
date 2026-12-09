@@ -1,0 +1,976 @@
+'use strict';
+
+// ======================= Estado =======================
+const S = {
+  token: localStorage.getItem('token'),
+  me: null,
+  chats: new Map(),        // id -> chat
+  messages: new Map(),     // chatId -> [mensajes]
+  hasMore: new Map(),      // chatId -> bool
+  current: null,           // chatId abierto
+  online: new Set(),
+  typing: new Map(),       // chatId -> Map(userId -> {name, timer})
+  socket: null,
+};
+const $ = (id) => document.getElementById(id);
+
+// ======================= Utilidades =======================
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const linkify = (s) => esc(s).replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+const initials = (n) => (n || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('');
+const COLORS = ['#f97316', '#53bdeb', '#ff7a59', '#a17fd8', '#e5a00d', '#fc6c85', '#35cd96', '#6bcbef', '#e542a3', '#7f66ff'];
+const colorFor = (id) => COLORS[Math.abs(Number(id) || 0) % COLORS.length];
+const fmtTime = (d) => new Date(d).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const fmtDur = (ms) => { const s = Math.round((ms || 0) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const fmtSize = (b) => (b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB');
+const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+function fmtDay(d) {
+  const t = new Date(); const y = new Date(); y.setDate(t.getDate() - 1);
+  if (sameDay(d, t)) return 'Hoy';
+  if (sameDay(d, y)) return 'Ayer';
+  return new Date(d).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' });
+}
+function fmtListTime(d) {
+  if (!d) return '';
+  if (sameDay(d, new Date())) return fmtTime(d);
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  if (sameDay(d, y)) return 'Ayer';
+  return new Date(d).toLocaleDateString([], { day: '2-digit', month: '2-digit', year: '2-digit' });
+}
+function setAvatar(el, name, id, isOnline = false) {
+  el.textContent = initials(name);
+  el.style.background = colorFor(id);
+  el.classList.toggle('online', isOnline);
+}
+
+async function api(path, opts = {}) {
+  const headers = { ...(opts.headers || {}) };
+  if (S.token) headers.Authorization = `Bearer ${S.token}`;
+  if (opts.json) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(opts.json); }
+  const res = await fetch(`/api${path}`, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && S.me) logout();
+  if (!res.ok) throw new Error(data.error || 'Error de red');
+  return data;
+}
+
+// Datos de un chat vistos por mí
+const otherMember = (chat) => chat.members.find((m) => m.id !== S.me.id);
+const chatTitle = (chat) => (chat.isGroup ? chat.name : otherMember(chat)?.displayName || 'Chat');
+const chatAvatarId = (chat) => (chat.isGroup ? -chat.id : otherMember(chat)?.id);
+
+// ======================= Acceso =======================
+let registering = false;
+$('auth-toggle').onclick = (e) => {
+  e.preventDefault();
+  registering = !registering;
+  $('auth-title').textContent = registering ? 'Crear cuenta' : 'Iniciar sesión';
+  $('auth-submit').textContent = registering ? 'Registrarme' : 'Entrar';
+  $('auth-toggle').textContent = registering ? '¿Ya tienes cuenta? Inicia sesión' : '¿No tienes cuenta? Regístrate';
+  $('auth-display').classList.toggle('hidden', !registering);
+  $('auth-error').textContent = '';
+};
+$('auth-form').onsubmit = async (e) => {
+  e.preventDefault();
+  $('auth-error').textContent = '';
+  try {
+    const data = await api(registering ? '/register' : '/login', {
+      method: 'POST',
+      json: { username: $('auth-user').value, password: $('auth-pass').value, displayName: $('auth-display').value },
+    });
+    S.token = data.token;
+    localStorage.setItem('token', data.token);
+    await start();
+  } catch (err) { $('auth-error').textContent = err.message; }
+};
+$('btn-logout').onclick = () => { if (confirm('¿Cerrar sesión?')) logout(); };
+function logout() {
+  localStorage.removeItem('token');
+  location.reload();
+}
+
+// ======================= Arranque =======================
+async function start() {
+  try { S.me = await api('/me'); } catch { S.token = null; localStorage.removeItem('token'); return showAuth(); }
+  $('auth').classList.add('hidden');
+  $('app').classList.remove('hidden');
+  $('me-name').textContent = S.me.displayName;
+  setAvatar($('me-avatar'), S.me.displayName, S.me.id);
+
+  const chats = await api('/chats');
+  chats.forEach((c) => S.chats.set(c.id, c));
+  renderChatList();
+  connectSocket();
+  try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch?.(() => {}); } catch {}
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+function showAuth() { $('auth').classList.remove('hidden'); $('app').classList.add('hidden'); }
+
+function connectSocket() {
+  const sk = (S.socket = io({ auth: { token: S.token } }));
+  W.bind(sk);
+  sk.on('connect', () => sk.emit('presence:list', null, (ids) => { S.online = new Set(ids); renderChatList(); renderHeader(); }));
+  sk.on('connect_error', (e) => { if (e.message === 'No autorizado') logout(); });
+  sk.on('message:new', onMessage);
+  sk.on('chat:new', (chat) => { S.chats.set(chat.id, chat); renderChatList(); });
+  sk.on('receipt', onReceipt);
+  sk.on('typing', onTyping);
+  sk.on('presence', ({ userId, online, lastSeen }) => {
+    online ? S.online.add(userId) : S.online.delete(userId);
+    for (const c of S.chats.values()) { const m = c.members.find((x) => x.id === userId); if (m && lastSeen) m.lastSeen = lastSeen; }
+    renderChatList(); renderHeader();
+  });
+  Call.bind(sk);
+}
+
+// ======================= Lista de chats =======================
+function previewText(m) {
+  if (!m) return '';
+  const who = m.senderId === S.me.id ? 'Tú: ' : '';
+  switch (m.type) {
+    case 'image': return who + 'Foto';
+    case 'audio': return who + `Nota de voz (${fmtDur(m.durationMs)})`;
+    case 'file': return who + (m.fileName || 'Archivo');
+    case 'call': return `Llamada de ${m.body}${m.durationMs ? ' · ' + fmtDur(m.durationMs) : ' perdida'}`;
+    default: return who + m.body;
+  }
+}
+function renderChatList() {
+  const list = $('chat-list');
+  const chats = [...S.chats.values()].sort((a, b) =>
+    new Date(b.lastMessage?.createdAt || b.createdAt) - new Date(a.lastMessage?.createdAt || a.createdAt));
+  if (!chats.length) { list.innerHTML = '<li class="hint">Busca a alguien por su usuario para empezar</li>'; return; }
+  list.innerHTML = '';
+  for (const c of chats) {
+    const li = document.createElement('li');
+    li.className = (c.id === S.current ? 'active ' : '') + (c.unread ? 'unread' : '');
+    const typing = W.speakingText(c.id) || typingText(c.id);
+    li.innerHTML = `<span class="avatar"></span>
+      <div class="info">
+        <div class="top"><span class="name">${esc(chatTitle(c))}${W.othersOn(c.id).length ? `<span class="wk" title="Walkie encendido">${RADIO_SVG}</span>` : ''}</span><span class="time">${fmtListTime(c.lastMessage?.createdAt)}</span></div>
+        <div class="bottom"><span class="preview">${typing ? `<i style="color:var(--accent)">${esc(typing)}</i>` : esc(previewText(c.lastMessage))}</span>
+        ${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
+      </div>`;
+    setAvatar(li.querySelector('.avatar'), chatTitle(c), chatAvatarId(c), !c.isGroup && S.online.has(otherMember(c)?.id));
+    li.onclick = () => openChat(c.id);
+    list.appendChild(li);
+  }
+}
+
+// Búsqueda de usuarios para iniciar chat
+let searchTimer;
+$('search').oninput = () => {
+  clearTimeout(searchTimer);
+  const term = $('search').value.trim();
+  if (!term) { $('search-results').classList.add('hidden'); $('chat-list').classList.remove('hidden'); return; }
+  searchTimer = setTimeout(async () => {
+    const users = await api(`/users/search?q=${encodeURIComponent(term)}`);
+    const ul = $('search-results');
+    ul.innerHTML = users.length ? '' : '<li class="hint">Nadie con ese nombre</li>';
+    for (const u of users) {
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="avatar"></span><div class="info"><div class="name">${esc(u.displayName)}</div><div class="preview">@${esc(u.username)}</div></div>`;
+      setAvatar(li.querySelector('.avatar'), u.displayName, u.id);
+      li.onclick = async () => {
+        const chat = await api('/chats', { method: 'POST', json: { userId: u.id } });
+        S.chats.set(chat.id, chat);
+        $('search').value = '';
+        $('search').oninput();
+        renderChatList();
+        openChat(chat.id);
+      };
+      ul.appendChild(li);
+    }
+    ul.classList.remove('hidden');
+    $('chat-list').classList.add('hidden');
+  }, 250);
+};
+
+// ======================= Grupos =======================
+const groupSel = new Map();
+$('btn-new-group').onclick = () => {
+  groupSel.clear(); renderChips();
+  $('group-name').value = ''; $('group-search').value = ''; $('group-results').innerHTML = ''; $('group-error').textContent = '';
+  $('group-modal').classList.remove('hidden');
+  $('group-name').focus();
+};
+$('group-cancel').onclick = () => $('group-modal').classList.add('hidden');
+function renderChips() {
+  $('group-chips').innerHTML = '';
+  for (const [id, name] of groupSel) {
+    const s = document.createElement('span');
+    s.className = 'chip'; s.textContent = name + ' ×';
+    s.onclick = () => { groupSel.delete(id); renderChips(); };
+    $('group-chips').appendChild(s);
+  }
+}
+let gTimer;
+$('group-search').oninput = () => {
+  clearTimeout(gTimer);
+  gTimer = setTimeout(async () => {
+    const term = $('group-search').value.trim();
+    if (!term) return ($('group-results').innerHTML = '');
+    const users = await api(`/users/search?q=${encodeURIComponent(term)}`);
+    $('group-results').innerHTML = '';
+    for (const u of users) {
+      const li = document.createElement('li');
+      li.innerHTML = `<span class="avatar"></span><div class="info"><div class="name">${esc(u.displayName)}</div><div class="preview">@${esc(u.username)}</div></div>`;
+      setAvatar(li.querySelector('.avatar'), u.displayName, u.id);
+      li.onclick = () => { groupSel.set(u.id, u.displayName); renderChips(); };
+      $('group-results').appendChild(li);
+    }
+  }, 250);
+};
+$('group-form').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const chat = await api('/chats', { method: 'POST', json: { name: $('group-name').value, memberIds: [...groupSel.keys()] } });
+    S.chats.set(chat.id, chat);
+    $('group-modal').classList.add('hidden');
+    renderChatList();
+    openChat(chat.id);
+  } catch (err) { $('group-error').textContent = err.message; }
+};
+
+// ======================= Conversación =======================
+async function openChat(id) {
+  S.current = id;
+  const chat = S.chats.get(id);
+  $('chat').classList.remove('empty');
+  $('app').classList.add('in-chat');
+  $('btn-voice').classList.toggle('hidden', chat.isGroup);
+  $('btn-video').classList.toggle('hidden', chat.isGroup);
+  renderHeader();
+  if (!S.messages.has(id)) {
+    $('messages').innerHTML = '';
+    const msgs = await api(`/chats/${id}/messages?limit=50`);
+    S.messages.set(id, msgs);
+    S.hasMore.set(id, msgs.length === 50);
+  }
+  renderMessages(true);
+  markRead();
+  renderChatList();
+  if (matchMedia('(min-width: 761px)').matches) $('text').focus();
+}
+$('btn-back').onclick = () => { S.current = null; $('app').classList.remove('in-chat'); $('chat').classList.add('empty'); renderChatList(); W.render(); };
+
+function renderHeader() {
+  const chat = S.chats.get(S.current);
+  if (!chat) return;
+  $('chat-name').textContent = chatTitle(chat);
+  const other = otherMember(chat);
+  setAvatar($('chat-avatar'), chatTitle(chat), chatAvatarId(chat), !chat.isGroup && S.online.has(other?.id));
+  let status;
+  const typing = typingText(chat.id);
+  if (typing) status = typing;
+  else if (chat.isGroup) status = chat.members.map((m) => (m.id === S.me.id ? 'Tú' : m.displayName)).join(', ');
+  else if (S.online.has(other?.id)) status = 'en línea';
+  else if (other?.lastSeen) status = `últ. vez ${fmtDay(other.lastSeen).toLowerCase()} a las ${fmtTime(other.lastSeen)}`;
+  else status = '';
+  const wk = W.othersOn(chat.id);
+  if (!typing && wk.length) status += (status ? ' · ' : '') + (chat.isGroup ? `walkie: ${wk.length} encendido${wk.length > 1 ? 's' : ''}` : 'walkie encendido');
+  $('chat-status').textContent = status;
+  W.render();
+}
+
+// Palomitas: ✓ enviado, ✓✓ entregado, ✓✓ azul leído
+function ticksFor(chat, m) {
+  if (m.pending) return '<span class="ticks">&#128339;</span>';
+  const others = chat.members.filter((x) => x.id !== S.me.id);
+  if (others.length && others.every((x) => x.lastRead >= m.id)) return '<span class="ticks read">✓✓</span>';
+  if (others.length && others.every((x) => x.lastDelivered >= m.id)) return '<span class="ticks">✓✓</span>';
+  return '<span class="ticks">✓</span>';
+}
+
+function messageHtml(chat, m, prev) {
+  const mine = m.senderId === S.me.id;
+  const first = !prev || prev.senderId !== m.senderId || !sameDay(prev.createdAt, m.createdAt) || prev.type === 'call';
+  const sender = chat.isGroup && !mine && first && m.type !== 'call'
+    ? `<div class="sender" style="color:${colorFor(m.senderId)}">${esc(m.senderName)}</div>` : '';
+  const meta = `<span class="meta">${fmtTime(m.createdAt)}${mine && m.type !== 'call' ? ticksFor(chat, m) : ''}</span>`;
+  let content;
+  switch (m.type) {
+    case 'image':
+      content = `<img class="photo" src="${esc(m.fileUrl)}" alt="Foto" loading="lazy">${m.body ? `<div class="text">${linkify(m.body)}</div>` : ''}`; break;
+    case 'audio':
+      content = `<audio controls preload="metadata" src="${esc(m.fileUrl)}"></audio>`; break;
+    case 'file':
+      content = `<a class="file" href="${esc(m.fileUrl)}" download="${esc(m.fileName)}" target="_blank">
+        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm-1 7V3.5L18.5 9z"/></svg>
+        <span>${esc(m.fileName)}<small>${fmtSize(m.fileSize || 0)}</small></span></a>`; break;
+    case 'call': {
+      const missed = !m.durationMs;
+      content = `<div class="text">${m.body === 'video' ? 'Videollamada' : 'Llamada de voz'}${missed ? ' perdida' : ' · ' + fmtDur(m.durationMs)}</div>`; break;
+    }
+    default:
+      content = `<div class="text">${linkify(m.body)}</div>`;
+  }
+  return `<div class="msg ${mine ? 'mine' : ''} ${first ? 'first' : ''} type-${m.type} ${m.pending ? 'pending' : ''}" data-id="${m.id}">${sender}${content}${meta}</div>`;
+}
+
+function renderMessages(scrollToEnd = false) {
+  const chat = S.chats.get(S.current);
+  const list = S.messages.get(S.current) || [];
+  const box = $('messages');
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  const prevHeight = box.scrollHeight, prevTop = box.scrollTop;
+  let html = S.hasMore.get(S.current) ? '<button class="load-more" id="load-more">Cargar mensajes anteriores</button>' : '';
+  list.forEach((m, i) => {
+    const prev = list[i - 1];
+    if (!prev || !sameDay(prev.createdAt, m.createdAt)) html += `<div class="day">${fmtDay(m.createdAt)}</div>`;
+    html += messageHtml(chat, m, prev);
+  });
+  box.innerHTML = html;
+  box.querySelectorAll('img.photo').forEach((img) => {
+    img.onclick = () => { $('viewer-img').src = img.src; $('viewer').classList.remove('hidden'); };
+    img.onload = () => { if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight; };
+  });
+  const more = $('load-more');
+  if (more) more.onclick = loadOlder;
+  if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight;
+  else if (scrollToEnd === 'keep') box.scrollTop = box.scrollHeight - prevHeight + prevTop;
+}
+$('viewer').onclick = () => $('viewer').classList.add('hidden');
+
+async function loadOlder() {
+  const id = S.current;
+  const list = S.messages.get(id);
+  const older = await api(`/chats/${id}/messages?before=${list[0].id}&limit=50`);
+  S.hasMore.set(id, older.length === 50);
+  S.messages.set(id, [...older, ...list]);
+  const box = $('messages');
+  const fromBottom = box.scrollHeight - box.scrollTop;
+  renderMessages(false);
+  box.scrollTop = box.scrollHeight - fromBottom;
+}
+
+function markRead() {
+  const chat = S.chats.get(S.current);
+  const list = S.messages.get(S.current);
+  if (!chat || !list?.length || document.hidden) return;
+  const last = list[list.length - 1];
+  if (chat.unread || last.senderId !== S.me.id) S.socket?.emit('message:read', { chatId: chat.id, messageId: last.id });
+  chat.unread = 0;
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { markRead(); renderChatList(); } });
+
+// ======================= Eventos en tiempo real =======================
+function onMessage(m) {
+  let chat = S.chats.get(m.chatId);
+  if (!chat) { api('/chats').then((cs) => { cs.forEach((c) => S.chats.set(c.id, c)); renderChatList(); }); return; }
+  const list = S.messages.get(m.chatId);
+  if (list && !list.some((x) => x.id === m.id)) list.push(m);
+  chat.lastMessage = m;
+  clearTyping(m.chatId, m.senderId);
+  if (m.senderId !== S.me.id) {
+    S.socket.emit('message:delivered', { chatId: m.chatId, messageId: m.id });
+    if (S.current === m.chatId && !document.hidden) markRead();
+    else {
+      chat.unread = (chat.unread || 0) + 1;
+      notify(chat, m);
+    }
+  }
+  if (S.current === m.chatId) renderMessages();
+  renderChatList();
+}
+
+function onReceipt({ chatId, userId, lastDelivered, lastRead }) {
+  const chat = S.chats.get(chatId);
+  const mem = chat?.members.find((x) => x.id === userId);
+  if (!mem) return;
+  mem.lastDelivered = lastDelivered; mem.lastRead = lastRead;
+  if (userId === S.me.id) return;
+  if (S.current === chatId) {
+    // Actualiza solo las palomitas sin redibujar todo
+    for (const el of $('messages').querySelectorAll('.msg.mine')) {
+      const m = (S.messages.get(chatId) || []).find((x) => x.id === Number(el.dataset.id));
+      const t = el.querySelector('.ticks');
+      if (m && t) t.outerHTML = ticksFor(chat, m);
+    }
+  }
+}
+
+function typingText(chatId) {
+  const map = S.typing.get(chatId);
+  if (!map?.size) return '';
+  const chat = S.chats.get(chatId);
+  if (!chat?.isGroup) return 'escribiendo…';
+  return [...map.values()].map((x) => x.name.split(' ')[0]).join(', ') + (map.size > 1 ? ' están' : ' está') + ' escribiendo…';
+}
+function onTyping({ chatId, userId, name, isTyping }) {
+  if (!S.typing.has(chatId)) S.typing.set(chatId, new Map());
+  const map = S.typing.get(chatId);
+  clearTimeout(map.get(userId)?.timer);
+  if (isTyping) map.set(userId, { name, timer: setTimeout(() => clearTyping(chatId, userId), 6000) });
+  else map.delete(userId);
+  renderChatList();
+  if (S.current === chatId) renderHeader();
+}
+function clearTyping(chatId, userId) {
+  const map = S.typing.get(chatId);
+  if (map?.has(userId)) { clearTimeout(map.get(userId).timer); map.delete(userId); renderChatList(); if (S.current === chatId) renderHeader(); }
+}
+
+function notify(chat, m) {
+  if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
+  const n = new Notification(chatTitle(chat), { body: (chat.isGroup ? m.senderName + ': ' : '') + previewText(m), tag: 'chat-' + chat.id, icon: '/icon.svg' });
+  n.onclick = () => { window.focus(); openChat(chat.id); n.close(); };
+}
+
+// ======================= Enviar =======================
+let tempId = 0;
+function sendMessage(payload) {
+  const chatId = S.current;
+  const local = { ...payload, id: `tmp${++tempId}`, chatId, senderId: S.me.id, senderName: S.me.displayName, createdAt: new Date().toISOString(), pending: true };
+  const list = S.messages.get(chatId);
+  list.push(local);
+  renderMessages(true);
+  S.socket.timeout(15000).emit('message:send', { ...payload, chatId }, (err, res) => {
+    const i = list.indexOf(local);
+    if (err || res?.error) {
+      if (i >= 0) list.splice(i, 1);
+      alert(res?.error || 'No se pudo enviar el mensaje. Revisa tu conexión.');
+    } else if (i >= 0) {
+      if (list.some((x) => x.id === res.message.id)) list.splice(i, 1);
+      else list[i] = res.message;
+      S.chats.get(chatId).lastMessage = res.message;
+    }
+    if (S.current === chatId) renderMessages();
+    renderChatList();
+  });
+}
+
+const text = $('text');
+let typingSent = false, typingTimer;
+text.addEventListener('input', () => {
+  text.style.height = 'auto';
+  text.style.height = Math.min(text.scrollHeight, 120) + 'px';
+  const has = text.value.trim().length > 0;
+  $('btn-send').classList.toggle('hidden', !has);
+  $('btn-mic').classList.toggle('hidden', has);
+  if (!typingSent && has) { typingSent = true; S.socket.emit('typing', { chatId: S.current, isTyping: true }); }
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(stopTyping, 3000);
+});
+function stopTyping() {
+  if (typingSent) { typingSent = false; S.socket.emit('typing', { chatId: S.current, isTyping: false }); }
+}
+text.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && matchMedia('(min-width: 761px)').matches) { e.preventDefault(); sendText(); }
+});
+$('btn-send').onclick = sendText;
+function sendText() {
+  const body = text.value.trim();
+  if (!body) return;
+  text.value = '';
+  text.dispatchEvent(new Event('input'));
+  stopTyping();
+  sendMessage({ type: 'text', body });
+}
+
+async function uploadFile(blob, name) {
+  const fd = new FormData();
+  fd.append('file', blob, name);
+  const res = await fetch('/api/upload', { method: 'POST', headers: { Authorization: `Bearer ${S.token}` }, body: fd });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'No se pudo subir el archivo');
+  return data;
+}
+
+$('btn-attach').onclick = () => $('file-input').click();
+$('file-input').onchange = async () => {
+  const file = $('file-input').files[0];
+  $('file-input').value = '';
+  if (!file) return;
+  try {
+    const up = await uploadFile(file, file.name);
+    const isImage = file.type.startsWith('image/');
+    sendMessage({ type: isImage ? 'image' : 'file', fileUrl: up.url, fileName: up.name, fileSize: up.size, mime: up.mime });
+  } catch (err) { alert(err.message); }
+};
+
+// ======================= Notas de voz =======================
+const Rec = { recorder: null, chunks: [], start: 0, timer: null, stream: null };
+$('btn-mic').onclick = async () => {
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return alert('Tu navegador no permite grabar audio (se necesita HTTPS).');
+  try {
+    Rec.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch { return alert('No se pudo usar el micrófono. Revisa los permisos.'); }
+  const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+  Rec.recorder = new MediaRecorder(Rec.stream, type ? { mimeType: type } : undefined);
+  Rec.chunks = [];
+  Rec.recorder.ondataavailable = (e) => e.data.size && Rec.chunks.push(e.data);
+  Rec.recorder.start(250);
+  Rec.start = Date.now();
+  $('rec-time').textContent = '0:00';
+  Rec.timer = setInterval(() => ($('rec-time').textContent = fmtDur(Date.now() - Rec.start)), 500);
+  $('compose-row').classList.add('hidden');
+  $('recorder').classList.remove('hidden');
+};
+function stopRecording() {
+  return new Promise((resolve) => {
+    clearInterval(Rec.timer);
+    $('recorder').classList.add('hidden');
+    $('compose-row').classList.remove('hidden');
+    if (!Rec.recorder) return resolve(null);
+    Rec.recorder.onstop = () => {
+      Rec.stream.getTracks().forEach((t) => t.stop());
+      resolve(new Blob(Rec.chunks, { type: Rec.recorder.mimeType || 'audio/webm' }));
+      Rec.recorder = null;
+    };
+    Rec.recorder.stop();
+  });
+}
+$('rec-cancel').onclick = () => stopRecording();
+$('rec-send').onclick = async () => {
+  const durationMs = Date.now() - Rec.start;
+  const blob = await stopRecording();
+  if (!blob || durationMs < 700) return;
+  const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+  try {
+    const up = await uploadFile(blob, `nota-de-voz.${ext}`);
+    sendMessage({ type: 'audio', fileUrl: up.url, fileName: up.name, fileSize: up.size, mime: up.mime, durationMs });
+  } catch (err) { alert(err.message); }
+};
+
+// ======================= Llamadas (WebRTC 1 a 1) =======================
+const Call = {
+  sk: null, pc: null, local: null, info: null, pendingIce: [], ringTimer: null, startedAt: 0, clock: null, ring: null,
+
+  bind(sk) {
+    this.sk = sk;
+    sk.on('call:offer', (d) => this.onOffer(d));
+    sk.on('call:answer', (d) => this.onAnswer(d));
+    sk.on('call:ice', (d) => this.onIce(d));
+    sk.on('call:end', (d) => d.callId === this.info?.callId && this.cleanup(this.info.outgoing ? 'Llamada terminada' : null));
+    sk.on('call:reject', (d) => d.callId === this.info?.callId && this.cleanup(d.reason === 'busy' ? 'Ocupado' : 'Llamada rechazada'));
+    sk.on('call:taken', (d) => d.callId === this.info?.callId && !this.pc && this.cleanup());
+    $('call-hangup').onclick = () => this.hangup();
+    $('incoming-accept').onclick = () => this.accept();
+    $('incoming-reject').onclick = () => this.reject();
+    $('call-mute').onclick = () => {
+      const t = this.local?.getAudioTracks()[0]; if (!t) return;
+      t.enabled = !t.enabled; $('call-mute').classList.toggle('off', !t.enabled);
+    };
+    $('call-cam').onclick = () => {
+      const t = this.local?.getVideoTracks()[0]; if (!t) return;
+      t.enabled = !t.enabled; $('call-cam').classList.toggle('off', !t.enabled);
+    };
+    $('btn-voice').onclick = () => this.start(false);
+    $('btn-video').onclick = () => this.start(true);
+  },
+
+  async getMedia(video) {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Tu navegador no permite llamadas (se necesita HTTPS).');
+    try { return await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { facingMode: 'user', width: { ideal: 1280 } } : false }); }
+    catch { throw new Error('No se pudo usar el micrófono o la cámara. Revisa los permisos.'); }
+  },
+
+  async createPc() {
+    const { iceServers } = await api('/ice');
+    const pc = new RTCPeerConnection({ iceServers });
+    pc.onicecandidate = (e) => e.candidate && this.sk.emit('call:ice', { callId: this.info.callId, toUserId: this.info.peerId, candidate: e.candidate });
+    pc.ontrack = (e) => { $('remote-video').srcObject = e.streams[0]; };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') this.onConnected();
+      if (pc.connectionState === 'failed') this.hangup('No se pudo conectar la llamada');
+    };
+    this.local.getTracks().forEach((t) => pc.addTrack(t, this.local));
+    return pc;
+  },
+
+  showScreen(status) {
+    const { peerName, peerId, video } = this.info;
+    $('call').classList.remove('hidden', 'connected');
+    $('call').classList.toggle('audio-only', !video);
+    $('call').classList.toggle('has-video', video);
+    $('call-cam').classList.toggle('hidden', !video);
+    $('call-mute').classList.remove('off'); $('call-cam').classList.remove('off');
+    $('call-name').textContent = peerName;
+    setAvatar($('call-avatar'), peerName, peerId);
+    $('call-status').textContent = status;
+    $('local-video').srcObject = this.local;
+  },
+
+  async start(video) {
+    if (this.info) return;
+    if (W.chatId) W.off();
+    const chat = S.chats.get(S.current);
+    const peer = otherMember(chat);
+    if (!peer) return;
+    this.info = { callId: crypto.randomUUID(), chatId: chat.id, peerId: peer.id, peerName: peer.displayName, video, outgoing: true };
+    try {
+      this.local = await this.getMedia(video);
+      this.showScreen('Llamando…');
+      this.pc = await this.createPc();
+      const offer = await this.pc.createOffer();
+      await this.pc.setLocalDescription(offer);
+      this.sk.emit('call:offer', { callId: this.info.callId, chatId: chat.id, toUserId: peer.id, video, sdp: offer });
+      this.ringTimer = setTimeout(() => this.hangup('No contestó'), 45000);
+    } catch (err) { alert(err.message); this.cleanup(); }
+  },
+
+  onOffer(d) {
+    if (this.info) return this.sk.emit('call:reject', { callId: d.callId, toUserId: d.fromUserId, reason: 'busy' });
+    this.info = { callId: d.callId, chatId: d.chatId, peerId: d.fromUserId, peerName: d.fromName, video: d.video, outgoing: false, offer: d.sdp };
+    $('incoming-name').textContent = d.fromName;
+    $('incoming-kind').textContent = d.video ? 'Videollamada entrante' : 'Llamada de voz entrante';
+    setAvatar($('incoming-avatar'), d.fromName, d.fromUserId);
+    $('incoming').classList.remove('hidden');
+    this.playRing();
+    this.ringTimer = setTimeout(() => this.cleanup(), 45000);
+    if (document.hidden && 'Notification' in window && Notification.permission === 'granted')
+      new Notification(d.fromName, { body: $('incoming-kind').textContent, tag: 'call', icon: '/icon.svg' });
+  },
+
+  async accept() {
+    $('incoming').classList.add('hidden');
+    if (W.chatId) W.off();
+    this.stopRing();
+    clearTimeout(this.ringTimer);
+    try {
+      this.local = await this.getMedia(this.info.video);
+      this.showScreen('Conectando…');
+      this.pc = await this.createPc();
+      await this.pc.setRemoteDescription(this.info.offer);
+      await this.flushIce();
+      const answer = await this.pc.createAnswer();
+      await this.pc.setLocalDescription(answer);
+      this.sk.emit('call:answer', { callId: this.info.callId, toUserId: this.info.peerId, sdp: answer });
+    } catch (err) { alert(err.message); this.reject(); }
+  },
+
+  reject() {
+    if (!this.info) return;
+    this.sk.emit('call:reject', { callId: this.info.callId, toUserId: this.info.peerId });
+    this.cleanup();
+  },
+
+  async onAnswer(d) {
+    if (d.callId !== this.info?.callId || !this.pc) return;
+    clearTimeout(this.ringTimer);
+    $('call-status').textContent = 'Conectando…';
+    await this.pc.setRemoteDescription(d.sdp);
+    await this.flushIce();
+  },
+
+  async onIce(d) {
+    if (d.callId !== this.info?.callId) return;
+    if (this.pc?.remoteDescription) await this.pc.addIceCandidate(d.candidate).catch(() => {});
+    else this.pendingIce.push(d.candidate);
+  },
+  async flushIce() {
+    for (const c of this.pendingIce.splice(0)) await this.pc.addIceCandidate(c).catch(() => {});
+  },
+
+  onConnected() {
+    if (this.startedAt) return;
+    this.startedAt = Date.now();
+    $('call').classList.add('connected');
+    this.clock = setInterval(() => ($('call-status').textContent = fmtDur(Date.now() - this.startedAt)), 1000);
+  },
+
+  hangup(reason) {
+    if (!this.info) return;
+    this.sk.emit('call:end', { callId: this.info.callId, toUserId: this.info.peerId });
+    this.cleanup(reason);
+  },
+
+  cleanup(reason) {
+    const info = this.info;
+    if (!info) return;
+    // Quien llamó deja registro en el chat (perdida o con duración)
+    if (info.outgoing) {
+      this.sk.emit('call:log', { chatId: info.chatId, video: info.video, durationMs: this.startedAt ? Date.now() - this.startedAt : 0 });
+    }
+    clearTimeout(this.ringTimer); clearInterval(this.clock);
+    this.stopRing();
+    this.pc?.close();
+    this.local?.getTracks().forEach((t) => t.stop());
+    $('remote-video').srcObject = null; $('local-video').srcObject = null;
+    Object.assign(this, { pc: null, local: null, info: null, pendingIce: [], startedAt: 0 });
+    $('incoming').classList.add('hidden');
+    if (reason) {
+      $('call-status').textContent = reason;
+      $('call').classList.remove('connected');
+      setTimeout(() => !this.info && $('call').classList.add('hidden'), 1500);
+    } else $('call').classList.add('hidden');
+  },
+
+  // Timbre simple generado con WebAudio
+  playRing() {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const beep = () => {
+        [0, 0.4].forEach((t) => {
+          const o = ctx.createOscillator(), g = ctx.createGain();
+          o.frequency.value = 440; g.gain.value = 0.15;
+          o.connect(g).connect(ctx.destination);
+          o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.3);
+        });
+      };
+      beep();
+      this.ring = { ctx, timer: setInterval(beep, 2500) };
+    } catch {}
+  },
+  stopRing() {
+    if (!this.ring) return;
+    clearInterval(this.ring.timer); this.ring.ctx.close().catch(() => {}); this.ring = null;
+  },
+};
+
+
+// ======================= Walkie-talkie =======================
+// Cómo funciona:
+//  - Encender: se pide el micrófono y se avisa al servidor que escuchas ese chat (un canal a la vez).
+//  - Mantener presionado: el servidor te da el turno; tu voz se manda en pedacitos de 80 ms
+//    (16 kHz, comprimida a 8 bits µ-law ≈ 16 KB/s) y se reproduce al instante en los demás.
+//  - Soltar: se libera el turno para que otro hable.
+const RADIO_SVG = '<svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>';
+const RATE = 16000, FRAME = 1280;
+
+// Códec µ-law (el mismo de la telefonía): 16 bits -> 8 bits
+function ulawEncode(f) {
+  let x = Math.max(-1, Math.min(1, f)) * 32767;
+  const sign = x < 0 ? 0x80 : 0;
+  if (x < 0) x = -x;
+  x = Math.min(x + 132, 32635);
+  let exp = 7;
+  for (let m = 0x4000; (x & m) === 0 && exp > 0; m >>= 1) exp--;
+  return ~(sign | (exp << 4) | ((x >> (exp + 3)) & 0x0f)) & 0xff;
+}
+const ULAW_DEC = new Float32Array(256).map((_, u) => {
+  u = ~u & 0xff;
+  const x = ((((u & 0x0f) << 3) + 132) << ((u >> 4) & 7)) - 132;
+  return (u & 0x80 ? -x : x) / 32768;
+});
+
+const W = {
+  sk: null, chatId: null, states: new Map(), ctx: null, stream: null, src: null, node: null, sink: null,
+  talking: false, pressing: false, inBuf: [], seq: 0, playTime: 0, wakeLock: null, talkTimer: null,
+
+  bind(sk) {
+    this.sk = sk;
+    sk.on('connect', () => {
+      sk.emit('walkie:list', null, (list) => {
+        this.states = new Map(list.map((st) => [st.chatId, st]));
+        // Si se cayó la conexión con el walkie encendido, lo vuelve a encender
+        if (this.chatId) sk.emit('walkie:on', { chatId: this.chatId }, (st) => st?.error && this.stopLocal());
+        this.refresh();
+      });
+    });
+    sk.on('walkie:state', (st) => {
+      const prev = this.states.get(st.chatId);
+      this.states.set(st.chatId, st);
+      if (st.chatId === this.chatId && prev?.speakerId !== st.speakerId) {
+        if (st.speakerId && st.speakerId !== S.me.id) this.beep(1250, 0.07);           // alguien empezó a hablar
+        else if (!st.speakerId && prev?.speakerId && prev.speakerId !== S.me.id) this.beep(880, 0.1); // terminó
+        if (!st.speakerId) this.playTime = 0;
+      }
+      this.refresh();
+    });
+    sk.on('walkie:off', ({ chatId }) => { if (chatId === this.chatId) { this.stopLocal(); this.refresh(); } });
+    sk.on('walkie:audio', (meta, chunk) => { if (meta.chatId === this.chatId) this.play(chunk); });
+
+    $('btn-walkie').onclick = () => (this.chatId === S.current ? this.off() : this.on(S.current));
+    $('walkie-off').onclick = () => this.off();
+    $('wb-off').onclick = () => this.off();
+    $('wb-open').onclick = () => this.chatId && openChat(this.chatId);
+    const ptt = $('ptt');
+    ptt.addEventListener('pointerdown', (e) => { e.preventDefault(); ptt.setPointerCapture?.(e.pointerId); this.talkStart(); });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) ptt.addEventListener(ev, () => this.talkEnd());
+    ptt.addEventListener('contextmenu', (e) => e.preventDefault());
+    // En computadora también se puede usar la barra espaciadora (si no estás escribiendo)
+    document.addEventListener('keydown', (e) => {
+      if (e.code === 'Space' && !e.repeat && this.chatId === S.current && document.activeElement !== $('text') && !e.target.closest('input,textarea')) { e.preventDefault(); this.talkStart(); }
+    });
+    document.addEventListener('keyup', (e) => { if (e.code === 'Space' && this.pressing) this.talkEnd(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && this.chatId) this.keepAwake(); });
+  },
+
+  othersOn(chatId) { return (this.states.get(chatId)?.on || []).filter((id) => id !== S.me.id); },
+  speakingText(chatId) {
+    const sp = this.states.get(chatId)?.speakerId;
+    if (!sp || sp === S.me.id) return '';
+    const m = S.chats.get(chatId)?.members.find((x) => x.id === sp);
+    return `${m?.displayName?.split(' ')[0] || 'Alguien'} habla por walkie…`;
+  },
+
+  async on(chatId) {
+    if (Call.info) return alert('Termina la llamada para usar el walkie.');
+    if (!navigator.mediaDevices?.getUserMedia) return alert('Tu navegador no permite usar el micrófono (se necesita HTTPS).');
+    try {
+      // El AudioContext se crea con el toque del usuario para que el navegador permita sonido
+      this.ctx = this.ctx || new (window.AudioContext || window.webkitAudioContext)();
+      await this.ctx.resume();
+      if (this.chatId) this.stopLocal();
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const code = `class Cap extends AudioWorkletProcessor { process(i) { const c = i[0] && i[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } } registerProcessor('cap', Cap);`;
+      if (!this.workletReady) {
+        await this.ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: 'application/javascript' })));
+        this.workletReady = true;
+      }
+      this.src = this.ctx.createMediaStreamSource(this.stream);
+      this.node = new AudioWorkletNode(this.ctx, 'cap');
+      this.sink = this.ctx.createGain(); this.sink.gain.value = 0;
+      this.src.connect(this.node).connect(this.sink).connect(this.ctx.destination);
+      this.node.port.onmessage = (e) => this.capture(e.data);
+    } catch (err) {
+      console.error(err);
+      this.stopLocal();
+      return alert('No se pudo usar el micrófono. Revisa los permisos.');
+    }
+    this.sk.emit('walkie:on', { chatId }, (st) => {
+      if (st?.error) { this.stopLocal(); return alert(st.error); }
+      this.chatId = chatId;
+      this.states.set(chatId, st);
+      this.keepAwake();
+      this.beep(660, 0.08); setTimeout(() => this.beep(990, 0.08), 100);
+      this.refresh();
+    });
+  },
+
+  off() {
+    if (!this.chatId) return;
+    this.sk.emit('walkie:off', { chatId: this.chatId });
+    this.beep(660, 0.12);
+    this.stopLocal();
+    this.refresh();
+  },
+
+  stopLocal() {
+    this.talking = false; this.pressing = false;
+    clearTimeout(this.talkTimer);
+    this.stream?.getTracks().forEach((t) => t.stop());
+    try { this.src?.disconnect(); this.node?.disconnect(); this.sink?.disconnect(); } catch {}
+    Object.assign(this, { stream: null, src: null, node: null, sink: null, chatId: null, inBuf: [], playTime: 0 });
+    this.wakeLock?.release().catch(() => {}); this.wakeLock = null;
+  },
+
+  // Mantiene la pantalla encendida mientras el walkie está prendido
+  async keepAwake() {
+    try { if ('wakeLock' in navigator && !this.wakeLock) { this.wakeLock = await navigator.wakeLock.request('screen'); this.wakeLock.onrelease = () => (this.wakeLock = null); } } catch {}
+  },
+
+  talkStart() {
+    if (!this.chatId || this.pressing) return;
+    const st = this.states.get(this.chatId);
+    if (st?.speakerId && st.speakerId !== S.me.id) return;
+    if (!this.othersOn(this.chatId).length) return;
+    this.pressing = true;
+    $('ptt').classList.add('talking');
+    this.sk.emit('walkie:talk:start', { chatId: this.chatId }, (res) => {
+      if (!res?.ok) { this.pressing = false; this.refresh(); return; }
+      if (!this.pressing) { this.sk.emit('walkie:talk:end', { chatId: this.chatId }); return; } // ya soltó
+      this.talking = true; this.inBuf = [];
+      this.beep(1000, 0.05);
+      this.talkTimer = setTimeout(() => this.talkEnd(), res.maxMs || 60000);
+      this.refresh();
+    });
+  },
+
+  talkEnd() {
+    if (!this.pressing) return;
+    this.pressing = false;
+    clearTimeout(this.talkTimer);
+    if (this.talking) {
+      this.talking = false;
+      this.flush(true);
+      this.sk.emit('walkie:talk:end', { chatId: this.chatId });
+      this.beep(700, 0.08);
+    }
+    this.refresh();
+  },
+
+  // Recibe audio del micrófono (48 kHz normalmente), lo baja a 16 kHz y lo manda en bloques de 80 ms
+  capture(samples) {
+    if (!this.talking) return;
+    for (let i = 0; i < samples.length; i++) this.inBuf.push(samples[i]);
+    this.flush(false);
+  },
+  flush(final) {
+    const ratio = this.ctx.sampleRate / RATE;
+    while (this.inBuf.length >= FRAME * ratio || (final && this.inBuf.length >= ratio)) {
+      const n = Math.min(FRAME, Math.floor(this.inBuf.length / ratio));
+      const out = new Uint8Array(n);
+      for (let i = 0; i < n; i++) {
+        const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+        let sum = 0;
+        for (let j = a; j < b; j++) sum += this.inBuf[j];
+        out[i] = ulawEncode(sum / (b - a));
+      }
+      this.inBuf.splice(0, Math.floor(n * ratio));
+      this.sk.emit('walkie:audio', { chatId: this.chatId, seq: ++this.seq }, out.buffer);
+    }
+  },
+
+  // Reproduce un pedacito con un pequeño colchón (150 ms) para que no se corte
+  play(chunk) {
+    if (!this.ctx) return;
+    const bytes = new Uint8Array(chunk);
+    if (!bytes.length) return;
+    const buf = this.ctx.createBuffer(1, bytes.length, RATE);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bytes.length; i++) data[i] = ULAW_DEC[bytes[i]];
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.ctx.destination);
+    const now = this.ctx.currentTime;
+    if (this.playTime < now + 0.03) this.playTime = now + 0.15;
+    src.start(this.playTime);
+    this.playTime += buf.duration;
+    this.received = (this.received || 0) + 1;
+  },
+
+  beep(freq, dur) {
+    if (!this.ctx) return;
+    const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+    o.type = 'square'; o.frequency.value = freq; g.gain.value = 0.05;
+    o.connect(g).connect(this.ctx.destination);
+    o.start(); o.stop(this.ctx.currentTime + dur);
+  },
+
+  refresh() { renderChatList(); if (S.current) renderHeader(); else this.render(); },
+
+  render() {
+    const myChat = this.chatId ? S.chats.get(this.chatId) : null;
+    const st = this.chatId ? this.states.get(this.chatId) : null;
+    // Barra en la lista de chats
+    $('walkie-bar').classList.toggle('hidden', !myChat);
+    if (myChat) {
+      $('wb-title').textContent = 'Walkie: ' + chatTitle(myChat);
+      const sp = this.speakingText(this.chatId);
+      $('wb-status').textContent = this.talking ? 'Estás hablando…' : sp || `${this.othersOn(this.chatId).length} más escuchando`;
+      $('walkie-bar').classList.toggle('speaking', !!sp || this.talking);
+    }
+    const chat = S.chats.get(S.current);
+    const here = !!chat && this.chatId === chat.id;
+    $('btn-walkie').classList.toggle('on', here);
+    $('walkie-panel').classList.toggle('hidden', !here);
+    if (!here) return;
+    // Quién lo tiene encendido
+    const on = new Set(st?.on || []);
+    $('walkie-members').innerHTML = chat.members.map((m) => {
+      const cls = m.id === st?.speakerId ? 'speaking on' : on.has(m.id) ? 'on' : 'off';
+      return `<span class="wm ${cls}" data-uid="${m.id}"><span class="avatar"></span>${esc(m.id === S.me.id ? 'Tú' : m.displayName.split(' ')[0])}<span class="dot"></span></span>`;
+    }).join('');
+    $('walkie-members').querySelectorAll('.wm').forEach((el) => {
+      const m = chat.members.find((x) => x.id === Number(el.dataset.uid));
+      setAvatar(el.querySelector('.avatar'), m.displayName, m.id);
+    });
+    const ptt = $('ptt'), others = this.othersOn(chat.id).length;
+    const otherSpeaking = st?.speakerId && st.speakerId !== S.me.id;
+    ptt.disabled = !others || !!otherSpeaking;
+    ptt.classList.toggle('talking', this.pressing);
+    ptt.classList.toggle('listening', !!otherSpeaking);
+    $('walkie-status').textContent =
+      this.talking ? 'Hablando… suelta para terminar'
+      : this.pressing ? 'Conectando…'
+      : otherSpeaking ? this.speakingText(chat.id)
+      : !others ? (chat.isGroup ? 'Nadie más del grupo tiene el walkie encendido' : `${chatTitle(chat).split(' ')[0]} no tiene el walkie encendido`)
+      : 'Mantén presionado para hablar';
+  },
+};
+
+// ======================= Inicio =======================
+S.token ? start() : showAuth();

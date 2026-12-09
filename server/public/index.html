@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#c2410c">
+  <title>CHIRPO</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Pantalla de acceso -->
+  <section id="auth" class="auth hidden">
+    <form id="auth-form" class="auth-card">
+      <img src="/icon.svg" alt="" width="64" height="64">
+      <h1 id="auth-title">Iniciar sesión</h1>
+      <input id="auth-display" placeholder="Tu nombre" maxlength="60" class="hidden">
+      <input id="auth-user" placeholder="Usuario" autocomplete="username" required>
+      <input id="auth-pass" type="password" placeholder="Contraseña" autocomplete="current-password" required>
+      <p id="auth-error" class="error"></p>
+      <button type="submit" id="auth-submit">Entrar</button>
+      <a href="#" id="auth-toggle">¿No tienes cuenta? Regístrate</a>
+    </form>
+  </section>
+
+  <!-- App principal -->
+  <main id="app" class="app hidden">
+    <aside id="sidebar" class="sidebar">
+      <header class="bar">
+        <div class="me"><span id="me-avatar" class="avatar"></span><b id="me-name"></b></div>
+        <div class="actions">
+          <button id="btn-new-group" title="Nuevo grupo" aria-label="Nuevo grupo">
+            <svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/></svg>
+          </button>
+          <button id="btn-logout" title="Cerrar sesión" aria-label="Cerrar sesión">
+            <svg viewBox="0 0 24 24"><path d="M16 17v-3H9v-4h7V7l5 5-5 5zM14 2a2 2 0 0 1 2 2v2h-2V4H5v16h9v-2h2v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9z"/></svg>
+          </button>
+        </div>
+      </header>
+      <div id="walkie-bar" class="walkie-bar hidden">
+        <svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>
+        <div class="wb-text"><b id="wb-title"></b><small id="wb-status"></small></div>
+        <button id="wb-open">Abrir</button><button id="wb-off">Apagar</button>
+      </div>
+      <div class="search"><input id="search" placeholder="Buscar o empezar un chat nuevo"></div>
+      <ul id="search-results" class="list hidden"></ul>
+      <ul id="chat-list" class="list"></ul>
+    </aside>
+
+    <section id="chat" class="chat empty">
+      <div class="placeholder">
+        <img src="/icon.svg" alt="" width="96" height="96">
+        <p>Elige un chat o busca a alguien para empezar.</p>
+      </div>
+      <header class="bar chat-header">
+        <button id="btn-back" class="back" aria-label="Volver">
+          <svg viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/></svg>
+        </button>
+        <span id="chat-avatar" class="avatar"></span>
+        <div class="title"><b id="chat-name"></b><small id="chat-status"></small></div>
+        <div class="actions">
+          <button id="btn-walkie" class="walkie-btn" title="Walkie-talkie" aria-label="Encender o apagar walkie-talkie"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg></button>
+          <button id="btn-video" title="Videollamada" aria-label="Videollamada">
+            <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg>
+          </button>
+          <button id="btn-voice" title="Llamada de voz" aria-label="Llamada de voz">
+            <svg viewBox="0 0 24 24"><path d="M6.6 10.8a15 15 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.6 3.6a1 1 0 0 1-.25 1z"/></svg>
+          </button>
+        </div>
+      </header>
+      <div id="messages" class="messages"></div>
+      <div id="walkie-panel" class="walkie hidden">
+        <div class="walkie-top">
+          <span class="walkie-label"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg> Walkie-talkie</span>
+          <button id="walkie-off" class="walkie-off">Apagar</button>
+        </div>
+        <div id="walkie-members" class="walkie-members"></div>
+        <button id="ptt" class="ptt" aria-label="Mantén presionado para hablar">
+          <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg>
+        </button>
+        <p id="walkie-status" class="walkie-status"></p>
+      </div>
+      <footer class="composer">
+        <div id="recorder" class="recorder hidden">
+          <button id="rec-cancel" class="icon danger" aria-label="Cancelar audio">
+            <svg viewBox="0 0 24 24"><path d="M6 19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V7H6zM19 4h-3.5l-1-1h-5l-1 1H5v2h14z"/></svg>
+          </button>
+          <span class="rec-dot"></span><span id="rec-time">0:00</span>
+          <span class="grow"></span>
+          <button id="rec-send" class="send" aria-label="Enviar audio">
+            <svg viewBox="0 0 24 24"><path d="M2 21l21-9L2 3v7l15 2-15 2z"/></svg>
+          </button>
+        </div>
+        <div id="compose-row" class="compose-row">
+          <button id="btn-attach" class="icon" aria-label="Adjuntar">
+            <svg viewBox="0 0 24 24"><path d="M16.5 6v11.5a4 4 0 0 1-8 0V5a2.5 2.5 0 0 1 5 0v10.5a1 1 0 0 1-2 0V6H10v9.5a2.5 2.5 0 0 0 5 0V5a4 4 0 0 0-8 0v12.5a5.5 5.5 0 0 0 11 0V6z"/></svg>
+          </button>
+          <input type="file" id="file-input" hidden>
+          <textarea id="text" rows="1" placeholder="Escribe un mensaje" maxlength="4000"></textarea>
+          <button id="btn-send" class="send hidden" aria-label="Enviar">
+            <svg viewBox="0 0 24 24"><path d="M2 21l21-9L2 3v7l15 2-15 2z"/></svg>
+          </button>
+          <button id="btn-mic" class="send" aria-label="Grabar nota de voz">
+            <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg>
+          </button>
+        </div>
+      </footer>
+    </section>
+  </main>
+
+  <!-- Nuevo grupo -->
+  <div id="group-modal" class="modal hidden">
+    <form id="group-form" class="modal-card">
+      <h2>Nuevo grupo</h2>
+      <input id="group-name" placeholder="Nombre del grupo" maxlength="60" required>
+      <input id="group-search" placeholder="Buscar personas para agregar">
+      <div id="group-chips" class="chips"></div>
+      <ul id="group-results" class="list small"></ul>
+      <p id="group-error" class="error"></p>
+      <div class="row"><button type="button" id="group-cancel" class="ghost">Cancelar</button><button type="submit">Crear</button></div>
+    </form>
+  </div>
+
+  <!-- Llamada entrante -->
+  <div id="incoming" class="modal hidden">
+    <div class="modal-card center">
+      <span id="incoming-avatar" class="avatar big"></span>
+      <h2 id="incoming-name"></h2>
+      <p id="incoming-kind"></p>
+      <div class="row">
+        <button id="incoming-reject" class="round red" aria-label="Rechazar">
+          <svg viewBox="0 0 24 24"><path d="M12 9c-1.6 0-3.1.25-4.6.7v3.1a1 1 0 0 1-.55.9 11.5 11.5 0 0 0-2.7 1.9 1 1 0 0 1-1.4 0L.3 13.1a1 1 0 0 1 0-1.4A17 17 0 0 1 12 7a17 17 0 0 1 11.7 4.7 1 1 0 0 1 0 1.4l-2.5 2.5a1 1 0 0 1-1.4 0 11 11 0 0 0-2.7-1.9 1 1 0 0 1-.55-.9V9.7A15 15 0 0 0 12 9z"/></svg>
+        </button>
+        <button id="incoming-accept" class="round green" aria-label="Contestar">
+          <svg viewBox="0 0 24 24"><path d="M6.6 10.8a15 15 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.6 3.6a1 1 0 0 1-.25 1z"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Llamada en curso -->
+  <div id="call" class="call hidden">
+    <video id="remote-video" autoplay playsinline></video>
+    <video id="local-video" autoplay playsinline muted></video>
+    <div class="call-info"><span id="call-avatar" class="avatar big"></span><h2 id="call-name"></h2><p id="call-status"></p></div>
+    <div class="call-controls">
+      <button id="call-mute" class="round" aria-label="Silenciar">
+        <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg>
+      </button>
+      <button id="call-cam" class="round" aria-label="Cámara">
+        <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg>
+      </button>
+      <button id="call-hangup" class="round red" aria-label="Colgar">
+        <svg viewBox="0 0 24 24"><path d="M12 9c-1.6 0-3.1.25-4.6.7v3.1a1 1 0 0 1-.55.9 11.5 11.5 0 0 0-2.7 1.9 1 1 0 0 1-1.4 0L.3 13.1a1 1 0 0 1 0-1.4A17 17 0 0 1 12 7a17 17 0 0 1 11.7 4.7 1 1 0 0 1 0 1.4l-2.5 2.5a1 1 0 0 1-1.4 0 11 11 0 0 0-2.7-1.9 1 1 0 0 1-.55-.9V9.7A15 15 0 0 0 12 9z"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- Visor de imágenes -->
+  <div id="viewer" class="viewer hidden"><img id="viewer-img" alt=""></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "chatapp-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "configure": "node scripts/configure.mjs",
+    "android": "cap add android && node scripts/prepare-android.mjs",
+    "sync": "cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^7.6.11",
+    "sharp": "^0.35.6"
+  }
+}

@@ -1,0 +1,81 @@
+services:
+  # Base de datos
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: chat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: chat
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chat"]
+      interval: 5s
+      retries: 10
+
+  # Servidor de la app (API + Socket.IO + cliente web)
+  app:
+    build: ./server
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://chat:${POSTGRES_PASSWORD}@db:5432/chat
+      JWT_SECRET: ${JWT_SECRET}
+      TURN_HOST: ${DOMAIN}
+      TURN_SECRET: ${TURN_SECRET}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+    volumes:
+      - uploads:/data/uploads
+    # Si ya usas Nginx Proxy Manager o Traefik en lugar de Caddy, quita el servicio "caddy"
+    # y descomenta estas dos líneas para que tu proxy apunte a http://IP-DEL-SERVIDOR:3000
+    # ports:
+    #   - "3000:3000"
+
+  # HTTPS automático (Let's Encrypt) y proxy hacia la app
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    # Configuración en una sola línea (sin archivos), así funciona igual en Portainer
+    command: caddy reverse-proxy --from ${DOMAIN} --to app:3000
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+  # Servidor TURN/STUN para que las llamadas conecten en cualquier red
+  # Usa la red del host porque necesita un rango grande de puertos UDP.
+  coturn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --listening-port=3478
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET}
+      - --realm=${DOMAIN}
+      - --min-port=49160
+      - --max-port=49200
+      - --no-cli
+      - --no-multicast-peers
+      - --no-tlsv1
+      - --no-tlsv1_1
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --log-file=stdout
+
+volumes:
+  pgdata:
+  uploads:
+  caddy_data:
+  caddy_config:

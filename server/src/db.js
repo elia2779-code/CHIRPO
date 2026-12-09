@@ -1,0 +1,84 @@
+import pg from 'pg';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+
+export const q = (text, params) => pool.query(text, params);
+
+// Espera a que Postgres esté listo y crea las tablas
+export async function initDb() {
+  const schema = fs.readFileSync(path.join(__dirname, '..', 'sql', 'schema.sql'), 'utf8');
+  for (let i = 1; i <= 30; i++) {
+    try {
+      await pool.query(schema);
+      console.log('Base de datos lista');
+      return;
+    } catch (err) {
+      console.log(`Esperando a Postgres (${i}/30): ${err.message}`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+  throw new Error('No se pudo conectar a Postgres');
+}
+
+export function mapMessage(r) {
+  return {
+    id: Number(r.id),
+    chatId: r.chat_id,
+    senderId: r.sender_id,
+    senderName: r.sender_name ?? null,
+    type: r.type,
+    body: r.body,
+    fileUrl: r.file_url,
+    fileName: r.file_name,
+    fileSize: r.file_size,
+    mime: r.mime,
+    durationMs: r.duration_ms,
+    createdAt: r.created_at,
+  };
+}
+
+export async function isMember(chatId, userId) {
+  const { rowCount } = await q('SELECT 1 FROM chat_members WHERE chat_id=$1 AND user_id=$2', [chatId, userId]);
+  return rowCount > 0;
+}
+
+export async function memberIds(chatId) {
+  const { rows } = await q('SELECT user_id FROM chat_members WHERE chat_id=$1', [chatId]);
+  return rows.map((r) => r.user_id);
+}
+
+// Devuelve un chat con sus miembros y último mensaje, visto por userId
+export async function getChatsForUser(userId, chatId = null) {
+  const { rows } = await q(
+    `SELECT c.id, c.is_group, c.name, c.created_at,
+       (SELECT json_agg(json_build_object(
+           'id', u.id, 'username', u.username, 'displayName', u.display_name,
+           'lastSeen', u.last_seen, 'lastDelivered', m2.last_delivered, 'lastRead', m2.last_read))
+        FROM chat_members m2 JOIN users u ON u.id = m2.user_id WHERE m2.chat_id = c.id) AS members,
+       (SELECT row_to_json(x) FROM (
+           SELECT msg.*, su.display_name AS sender_name FROM messages msg
+           LEFT JOIN users su ON su.id = msg.sender_id
+           WHERE msg.chat_id = c.id ORDER BY msg.id DESC LIMIT 1) x) AS last_message,
+       (SELECT count(*) FROM messages msg
+          WHERE msg.chat_id = c.id AND msg.id > cm.last_read AND msg.sender_id IS DISTINCT FROM $1)::int AS unread
+     FROM chats c JOIN chat_members cm ON cm.chat_id = c.id AND cm.user_id = $1
+     WHERE ($2::int IS NULL OR c.id = $2)`,
+    [userId, chatId]
+  );
+  return rows
+    .map((r) => ({
+      id: r.id,
+      isGroup: r.is_group,
+      name: r.name,
+      createdAt: r.created_at,
+      members: (r.members || []).map((m) => ({ ...m, lastDelivered: Number(m.lastDelivered), lastRead: Number(m.lastRead) })),
+      lastMessage: r.last_message ? mapMessage(r.last_message) : null,
+      unread: r.unread,
+    }))
+    .sort((a, b) => new Date(b.lastMessage?.createdAt || b.createdAt) - new Date(a.lastMessage?.createdAt || a.createdAt));
+}

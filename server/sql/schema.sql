@@ -1,0 +1,42 @@
+CREATE TABLE IF NOT EXISTS users (
+  id            SERIAL PRIMARY KEY,
+  username      TEXT UNIQUE NOT NULL,
+  display_name  TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  last_seen     TIMESTAMPTZ,
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS chats (
+  id         SERIAL PRIMARY KEY,
+  is_group   BOOLEAN NOT NULL DEFAULT false,
+  name       TEXT,
+  direct_key TEXT UNIQUE,              -- "minId:maxId" para chats 1 a 1
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS chat_members (
+  chat_id        INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  last_delivered BIGINT NOT NULL DEFAULT 0,
+  last_read      BIGINT NOT NULL DEFAULT 0,
+  joined_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (chat_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS chat_members_user_idx ON chat_members(user_id);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id          BIGSERIAL PRIMARY KEY,
+  chat_id     INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  sender_id   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  type        TEXT NOT NULL CHECK (type IN ('text','image','audio','file','call')),
+  body        TEXT,
+  file_url    TEXT,
+  file_name   TEXT,
+  file_size   INTEGER,
+  mime        TEXT,
+  duration_ms INTEGER,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS messages_chat_idx ON messages(chat_id, id DESC);

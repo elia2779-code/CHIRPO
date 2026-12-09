@@ -1,0 +1,9 @@
+{
+  "name": "CHIRPO",
+  "short_name": "CHIRPO",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#c2410c",
+  "theme_color": "#c2410c",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}

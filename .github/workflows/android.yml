@@ -1,0 +1,54 @@
+# Compila la APK de Android en los servidores de GitHub (gratis).
+# En GitHub: pestaña "Actions" -> "Compilar APK" -> "Run workflow" -> escribe la dirección de tu servidor.
+name: Compilar APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Dirección de tu servidor (ej. https://chat.midominio.com)"
+        required: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Instalar dependencias
+        run: npm install --no-audit --no-fund
+
+      - name: Configurar dirección del servidor
+        env:
+          SERVER_URL: ${{ inputs.server_url }}
+        run: node scripts/configure.mjs "$SERVER_URL"
+
+      - name: Crear proyecto Android (permisos, colores e íconos naranjas)
+        run: |
+          npx cap add android
+          node scripts/prepare-android.mjs
+          npx cap sync android
+
+      - name: Compilar APK
+        working-directory: mobile/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Subir APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: chat-apk
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk

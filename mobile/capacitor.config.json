@@ -1,0 +1,15 @@
+{
+  "appId": "com.chatapp.walkie",
+  "appName": "CHIRPO",
+  "webDir": "www",
+  "server": {
+    "url": "https://chat.midominio.com",
+    "allowNavigation": [
+      "chat.midominio.com"
+    ],
+    "errorPath": "error.html"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}

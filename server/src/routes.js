@@ -1,0 +1,166 @@
+import express from 'express';
+import bcrypt from 'bcryptjs';
+import multer from 'multer';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { q, mapMessage, isMember, getChatsForUser } from './db.js';
+import { signToken, requireAuth } from './auth.js';
+
+export const UPLOAD_DIR = process.env.UPLOAD_DIR || path.resolve('uploads');
+const MAX_MB = Number(process.env.MAX_UPLOAD_MB || 25);
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: UPLOAD_DIR,
+    // Nombre aleatorio imposible de adivinar; se conserva la extensión
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 10);
+      cb(null, crypto.randomUUID() + ext);
+    },
+  }),
+  limits: { fileSize: MAX_MB * 1024 * 1024 },
+});
+
+const publicUser = (u) => ({ id: u.id, username: u.username, displayName: u.display_name, lastSeen: u.last_seen });
+
+export function apiRouter(io) {
+  const r = express.Router();
+  r.use(express.json({ limit: '1mb' }));
+
+  // ---------- Autenticación ----------
+  r.post('/register', async (req, res) => {
+    const username = String(req.body.username || '').trim().toLowerCase();
+    const displayName = String(req.body.displayName || '').trim() || username;
+    const password = String(req.body.password || '');
+    if (!/^[a-z0-9_.]{3,30}$/.test(username))
+      return res.status(400).json({ error: 'Usuario: 3-30 caracteres (letras, números, _ o .)' });
+    if (password.length < 6) return res.status(400).json({ error: 'La contraseña necesita al menos 6 caracteres' });
+    const hash = await bcrypt.hash(password, 10);
+    try {
+      const { rows } = await q(
+        'INSERT INTO users (username, display_name, password_hash) VALUES ($1,$2,$3) RETURNING *',
+        [username, displayName.slice(0, 60), hash]
+      );
+      res.json({ token: signToken(rows[0]), user: publicUser(rows[0]) });
+    } catch (e) {
+      if (e.code === '23505') return res.status(409).json({ error: 'Ese usuario ya existe' });
+      throw e;
+    }
+  });
+
+  r.post('/login', async (req, res) => {
+    const username = String(req.body.username || '').trim().toLowerCase();
+    const { rows } = await q('SELECT * FROM users WHERE username=$1', [username]);
+    const u = rows[0];
+    if (!u || !(await bcrypt.compare(String(req.body.password || ''), u.password_hash)))
+      return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
+    res.json({ token: signToken(u), user: publicUser(u) });
+  });
+
+  r.use(requireAuth);
+
+  r.get('/me', async (req, res) => {
+    const { rows } = await q('SELECT * FROM users WHERE id=$1', [req.user.id]);
+    if (!rows[0]) return res.status(401).json({ error: 'Usuario no existe' });
+    res.json(publicUser(rows[0]));
+  });
+
+  r.get('/users/search', async (req, res) => {
+    const term = `%${String(req.query.q || '').trim().toLowerCase()}%`;
+    const { rows } = await q(
+      `SELECT * FROM users WHERE id <> $1 AND (username LIKE $2 OR lower(display_name) LIKE $2)
+       ORDER BY display_name LIMIT 20`,
+      [req.user.id, term]
+    );
+    res.json(rows.map(publicUser));
+  });
+
+  // ---------- Chats ----------
+  r.get('/chats', async (req, res) => res.json(await getChatsForUser(req.user.id)));
+
+  // { userId } -> chat 1 a 1 ; { name, memberIds } -> grupo
+  r.post('/chats', async (req, res) => {
+    const me = req.user.id;
+    let chatId;
+    if (req.body.userId) {
+      const other = Number(req.body.userId);
+      if (other === me) return res.status(400).json({ error: 'No puedes chatear contigo' });
+      const { rowCount } = await q('SELECT 1 FROM users WHERE id=$1', [other]);
+      if (!rowCount) return res.status(404).json({ error: 'Usuario no encontrado' });
+      const key = [me, other].sort((a, b) => a - b).join(':');
+      const existing = await q('SELECT id FROM chats WHERE direct_key=$1', [key]);
+      if (existing.rows[0]) return res.json((await getChatsForUser(me, existing.rows[0].id))[0]);
+      const { rows } = await q('INSERT INTO chats (is_group, direct_key, created_by) VALUES (false,$1,$2) RETURNING id', [key, me]);
+      chatId = rows[0].id;
+      await q('INSERT INTO chat_members (chat_id, user_id) VALUES ($1,$2),($1,$3)', [chatId, me, other]);
+    } else {
+      const name = String(req.body.name || '').trim().slice(0, 60);
+      const ids = [...new Set((req.body.memberIds || []).map(Number).filter((n) => n && n !== me))];
+      if (!name) return res.status(400).json({ error: 'El grupo necesita nombre' });
+      if (!ids.length) return res.status(400).json({ error: 'Agrega al menos un miembro' });
+      const { rows } = await q('INSERT INTO chats (is_group, name, created_by) VALUES (true,$1,$2) RETURNING id', [name, me]);
+      chatId = rows[0].id;
+      await q(
+        `INSERT INTO chat_members (chat_id, user_id)
+         SELECT $1, id FROM users WHERE id = ANY($2::int[])`,
+        [chatId, [me, ...ids]]
+      );
+    }
+    // Avisar en tiempo real a todos los miembros
+    const { rows: mem } = await q('SELECT user_id FROM chat_members WHERE chat_id=$1', [chatId]);
+    for (const m of mem) {
+      const [chat] = await getChatsForUser(m.user_id, chatId);
+      io.to(`user:${m.user_id}`).emit('chat:new', chat);
+    }
+    res.json((await getChatsForUser(me, chatId))[0]);
+  });
+
+  r.get('/chats/:id/messages', async (req, res) => {
+    const chatId = Number(req.params.id);
+    if (!(await isMember(chatId, req.user.id))) return res.status(403).json({ error: 'No eres miembro' });
+    const before = req.query.before ? Number(req.query.before) : null;
+    const limit = Math.min(Number(req.query.limit) || 50, 100);
+    const { rows } = await q(
+      `SELECT m.*, u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id = m.sender_id
+       WHERE m.chat_id=$1 AND ($2::bigint IS NULL OR m.id < $2) ORDER BY m.id DESC LIMIT $3`,
+      [chatId, before, limit]
+    );
+    res.json(rows.reverse().map(mapMessage));
+  });
+
+  // ---------- Archivos (fotos, audios, documentos) ----------
+  r.post('/upload', upload.single('file'), (req, res) => {
+    if (!req.file) return res.status(400).json({ error: 'Falta el archivo' });
+    res.json({
+      url: `/uploads/${req.file.filename}`,
+      name: req.file.originalname.slice(0, 200),
+      size: req.file.size,
+      mime: req.file.mimetype,
+    });
+  });
+
+  // ---------- Servidores ICE para llamadas (credenciales TURN temporales) ----------
+  r.get('/ice', (req, res) => {
+    const host = process.env.TURN_HOST;
+    const secret = process.env.TURN_SECRET;
+    if (!host || !secret) return res.json({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    const port = process.env.TURN_PORT || 3478;
+    const username = `${Math.floor(Date.now() / 1000) + 12 * 3600}:${req.user.id}`;
+    const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
+    res.json({
+      iceServers: [
+        { urls: `stun:${host}:${port}` },
+        { urls: [`turn:${host}:${port}?transport=udp`, `turn:${host}:${port}?transport=tcp`], username, credential },
+      ],
+    });
+  });
+
+  // Errores (incluye archivo demasiado grande)
+  r.use((err, _req, res, _next) => {
+    if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: `Máximo ${MAX_MB} MB por archivo` });
+    console.error(err);
+    res.status(500).json({ error: 'Error del servidor' });
+  });
+
+  return r;
+}
