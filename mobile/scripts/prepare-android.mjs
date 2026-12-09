@@ -1,9 +1,10 @@
 // Ajusta el proyecto Android que genera Capacitor (npx cap add android):
-//  - permisos de micrófono y cámara
-//  - colores naranjas
-//  - íconos y pantalla de inicio naranjas (generados desde SVG)
+//  - código nativo de CHIRPO (carpeta native/): walkie en segundo plano, notificaciones y llamadas
+//  - permisos, servicios y Firebase
+//  - colores, íconos y pantalla de inicio naranjas (generados desde SVG)
 // Uso: node scripts/prepare-android.mjs
 import fs from 'node:fs';
+import path from 'node:path';
 import { execSync } from 'node:child_process';
 import sharp from 'sharp';
 
@@ -13,7 +14,14 @@ if (!fs.existsSync(main)) {
   process.exit(1);
 }
 
-// 1) Permisos
+// 1) Código nativo
+const javaDir = `${main}/java/com/chatapp/walkie`;
+fs.mkdirSync(javaDir, { recursive: true });
+for (const f of fs.readdirSync('native/java')) fs.copyFileSync(`native/java/${f}`, path.join(javaDir, f));
+fs.mkdirSync(`${main}/res/drawable`, { recursive: true });
+for (const f of fs.readdirSync('native/res/drawable')) fs.copyFileSync(`native/res/drawable/${f}`, `${main}/res/drawable/${f}`);
+
+// 2) Permisos y componentes en el AndroidManifest
 const manifestPath = `${main}/AndroidManifest.xml`;
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 if (!manifest.includes('RECORD_AUDIO')) {
@@ -24,14 +32,52 @@ if (!manifest.includes('RECORD_AUDIO')) {
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Segundo plano y notificaciones -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />`
   );
-  fs.writeFileSync(manifestPath, manifest);
+}
+if (!manifest.includes('WalkieService')) {
+  manifest = manifest.replace(
+    '</application>',
+    `    <service android:name=".WalkieService" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback" />
+        <service android:name=".ChirpoMessagingService" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <receiver android:name=".CallActionReceiver" android:exported="false" />
+    </application>`
+  );
+}
+fs.writeFileSync(manifestPath, manifest);
+
+// 3) Firebase Cloud Messaging (notificaciones con la app cerrada)
+const gradlePath = 'android/app/build.gradle';
+let gradle = fs.readFileSync(gradlePath, 'utf8');
+if (!gradle.includes('firebase-messaging')) {
+  gradle = gradle.replace(
+    /dependencies \{\n/,
+    `dependencies {\n    implementation platform('com.google.firebase:firebase-bom:33.7.0')\n    implementation 'com.google.firebase:firebase-messaging'\n`
+  );
+  fs.writeFileSync(gradlePath, gradle);
+}
+const gs = process.env.GOOGLE_SERVICES_JSON;
+if (gs && gs.trim()) {
+  fs.writeFileSync('android/app/google-services.json', gs.trim());
+  console.log('google-services.json agregado (notificaciones push activadas)');
+} else {
+  console.log('Sin google-services.json: la APK funciona pero sin avisos con la app cerrada');
 }
 
-// 2) Colores
+// 4) Colores
 fs.writeFileSync(`${main}/res/values/colors.xml`, `<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="colorPrimary">#F97316</color>
@@ -40,7 +86,7 @@ fs.writeFileSync(`${main}/res/values/colors.xml`, `<?xml version="1.0" encoding=
 </resources>
 `);
 
-// 3) Íconos y pantalla de inicio
+// 5) Íconos y pantalla de inicio
 const ORANGE = '#f97316';
 const BUBBLE = '<path fill="#fff" d="M256 112c-82 0-148 60-148 134 0 30 11 58 30 80l-16 64 68-26c20 10 42 16 66 16 82 0 148-60 148-134s-66-134-148-134zm-70 156a22 22 0 1 1 0-44 22 22 0 0 1 0 44zm70 0a22 22 0 1 1 0-44 22 22 0 0 1 0 44zm70 0a22 22 0 1 1 0-44 22 22 0 0 1 0 44z"/>';
 const svg = (size, bg, scale) => {

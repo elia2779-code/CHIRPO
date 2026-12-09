@@ -3,13 +3,14 @@
   "appName": "CHIRPO",
   "webDir": "www",
   "server": {
-    "url": "https://chat.midominio.com",
+    "url": "https://chirpo.delachouffer.com",
     "allowNavigation": [
-      "chat.midominio.com"
+      "chirpo.delachouffer.com"
     ],
     "errorPath": "error.html"
   },
   "android": {
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "adjustMarginsForEdgeToEdge": "force"
   }
 }

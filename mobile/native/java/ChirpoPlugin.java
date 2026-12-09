@@ -1,0 +1,171 @@
+package com.chatapp.walkie;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import androidx.core.content.ContextCompat;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.firebase.messaging.FirebaseMessaging;
+
+/** Puente entre la página (app.js) y Android. En JavaScript se llama "Chirpo". */
+@CapacitorPlugin(name = "Chirpo")
+public class ChirpoPlugin extends Plugin {
+
+    static final String PREFS = "chirpo";
+    private static ChirpoPlugin instance;
+
+    @Override
+    public void load() {
+        instance = this;
+    }
+
+    // ---------- Eventos hacia la página ----------
+
+    static void deliverLaunch(String action, String chatId, String callId) {
+        if (instance == null) return;
+        JSObject o = new JSObject();
+        o.put("action", action);
+        o.put("chatId", chatId);
+        o.put("callId", callId);
+        // Si la página todavía está cargando, Capacitor lo guarda hasta que escuche
+        instance.notifyListeners("launchAction", o, true);
+    }
+
+    static void emitAppState(boolean visible) {
+        if (instance == null) return;
+        JSObject o = new JSObject();
+        o.put("visible", visible);
+        instance.notifyListeners("appState", o);
+    }
+
+    static void emitWalkieAction(String action) {
+        if (instance == null) return;
+        JSObject o = new JSObject();
+        o.put("action", action);
+        instance.notifyListeners("walkieAction", o);
+    }
+
+    // ---------- Sesión (para que Android pueda hablar con el servidor con la app cerrada) ----------
+
+    @PluginMethod
+    public void setSession(PluginCall call) {
+        prefs(getContext()).edit()
+            .putString("token", call.getString("token", ""))
+            .putString("server", call.getString("server", ""))
+            .apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearSession(PluginCall call) {
+        prefs(getContext()).edit().clear().apply();
+        getContext().stopService(new Intent(getContext(), WalkieService.class));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getState(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("visible", MainActivity.visible);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void consumeLaunchAction(PluginCall call) {
+        call.resolve(new JSObject());
+    }
+
+    // ---------- Notificaciones push (Firebase) ----------
+
+    @PluginMethod
+    public void getPushToken(PluginCall call) {
+        try {
+            FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+                if (task.isSuccessful() && task.getResult() != null) {
+                    JSObject o = new JSObject();
+                    o.put("token", task.getResult());
+                    call.resolve(o);
+                } else {
+                    call.reject("No se pudo obtener el token de notificaciones");
+                }
+            });
+        } catch (Throwable e) {
+            call.reject("Esta APK no tiene Firebase configurado");
+        }
+    }
+
+    // ---------- Walkie en segundo plano ----------
+
+    @PluginMethod
+    public void walkieStart(PluginCall call) {
+        Intent i = new Intent(getContext(), WalkieService.class);
+        i.putExtra("title", call.getString("title", "Walkie"));
+        i.putExtra("status", call.getString("status", ""));
+        try {
+            ContextCompat.startForegroundService(getContext(), i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("No se pudo iniciar el walkie en segundo plano: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void walkieUpdate(PluginCall call) {
+        WalkieService s = WalkieService.instance;
+        if (s != null) {
+            s.update(
+                call.getString("title", "Walkie"),
+                call.getString("status", ""),
+                Boolean.TRUE.equals(call.getBoolean("talking", false)),
+                Boolean.TRUE.equals(call.getBoolean("canTalk", true))
+            );
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void walkieStop(PluginCall call) {
+        getContext().stopService(new Intent(getContext(), WalkieService.class));
+        call.resolve();
+    }
+
+    // ---------- Notificaciones que muestra la app misma (cuando no hay Firebase) ----------
+
+    @PluginMethod
+    public void showMessageNotification(PluginCall call) {
+        Notifications.showMessage(getContext(), String.valueOf(call.getInt("chatId", 0)), call.getString("title", ""), call.getString("body", ""));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void showIncomingCall(PluginCall call) {
+        Notifications.showIncomingCall(
+            getContext(),
+            call.getString("callId", ""),
+            String.valueOf(call.getInt("chatId", 0)),
+            call.getString("fromName", ""),
+            Boolean.TRUE.equals(call.getBoolean("video", false))
+        );
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void cancelCallNotification(PluginCall call) {
+        Notifications.cancelCall(getContext(), call.getString("callId", null));
+        // Al contestar se sigue mostrando sobre la pantalla de bloqueo; al terminar ya no
+        boolean keepOnTop = Boolean.TRUE.equals(call.getBoolean("keepOnTop", false));
+        if (!keepOnTop && getActivity() instanceof MainActivity) {
+            MainActivity a = (MainActivity) getActivity();
+            a.runOnUiThread(() -> a.setCallMode(false));
+        }
+        call.resolve();
+    }
+
+    static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+}

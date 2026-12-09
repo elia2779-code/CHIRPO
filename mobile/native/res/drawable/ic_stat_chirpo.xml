@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícono blanco para la barra de notificaciones (globo de chat) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="512" android:viewportHeight="512">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M256,112c-82,0 -148,60 -148,134 0,30 11,58 30,80l-16,64 68,-26c20,10 42,16 66,16 82,0 148,-60 148,-134s-66,-134 -148,-134zM186,268a22,22 0,1 1,0 -44,22 22,0 0,1 0,44zM256,268a22,22 0,1 1,0 -44,22 22,0 0,1 0,44zM326,268a22,22 0,1 1,0 -44,22 22,0 0,1 0,44z"/>
+</vector>

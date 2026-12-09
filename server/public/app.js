@@ -664,7 +664,7 @@ const Call = {
 
   async accept() {
     $('incoming').classList.add('hidden');
-    if (Native) Native.call('cancelCallNotification', { callId: this.info.callId }).catch(() => {});
+    if (Native) Native.call('cancelCallNotification', { callId: this.info.callId, keepOnTop: true }).catch(() => {});
     if (W.chatId) W.off();
     this.stopRing();
     clearTimeout(this.ringTimer);

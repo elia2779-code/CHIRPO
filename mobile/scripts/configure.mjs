@@ -23,7 +23,8 @@ const config = {
     allowNavigation: [url.hostname],
     errorPath: 'error.html',
   },
-  android: { allowMixedContent: false },
+  // La app no se dibuja debajo de la barra de notificaciones
+  android: { allowMixedContent: false, adjustMarginsForEdgeToEdge: 'force' },
 };
 fs.writeFileSync('www/server.js', `window.SERVER_URL = ${JSON.stringify(url.origin)};\n`);
 fs.writeFileSync('capacitor.config.json', JSON.stringify(config, null, 2) + '\n');

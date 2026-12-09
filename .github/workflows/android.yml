@@ -6,8 +6,15 @@ on:
   workflow_dispatch:
     inputs:
       server_url:
-        description: "Dirección de tu servidor (ej. https://chat.midominio.com)"
+        description: "Dirección de tu servidor"
         required: true
+        default: "https://chirpo.delachouffer.com"
+  # También se compila sola cuando cambia el código de la app de Android
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - ".github/workflows/android.yml"
 
 jobs:
   apk:
@@ -32,10 +39,13 @@ jobs:
 
       - name: Configurar dirección del servidor
         env:
-          SERVER_URL: ${{ inputs.server_url }}
+          SERVER_URL: ${{ inputs.server_url || vars.SERVER_URL || 'https://chirpo.delachouffer.com' }}
         run: node scripts/configure.mjs "$SERVER_URL"
 
       - name: Crear proyecto Android (permisos, colores e íconos naranjas)
+        env:
+          # Secreto opcional con el google-services.json de Firebase (notificaciones con la app cerrada)
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           npx cap add android
           node scripts/prepare-android.mjs

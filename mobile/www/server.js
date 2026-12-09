@@ -1,1 +1,1 @@
-window.SERVER_URL = "https://chat.midominio.com";
+window.SERVER_URL = "https://chirpo.delachouffer.com";
