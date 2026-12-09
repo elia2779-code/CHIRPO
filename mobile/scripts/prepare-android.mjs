@@ -90,7 +90,16 @@ gradle = fs.readFileSync(gradlePath, 'utf8')
   .replace(/versionName "[^"]*"/, `versionName "${versionName}"`);
 const keystore = (process.env.ANDROID_KEYSTORE_BASE64 || '').replace(/\s+/g, '');
 if (keystore) {
-  fs.writeFileSync('android/app/chirpo.keystore', Buffer.from(keystore, 'base64'));
+  const bytes = Buffer.from(keystore, 'base64');
+  // Una llave válida es texto base64 que, decodificado, empieza con 0x30 (formato PKCS12)
+  if (!/^[A-Za-z0-9+/]+=*$/.test(keystore) || bytes[0] !== 0x30 || bytes.length < 1000) {
+    console.error('\n*** El secreto ANDROID_KEYSTORE_BASE64 no es válido. ***');
+    console.error('Abre el archivo ANDROID_KEYSTORE_BASE64.txt con el Bloc de notas, copia TODO (Ctrl+A, Ctrl+C)');
+    console.error('y pégalo de nuevo en GitHub: Settings > Secrets and variables > Actions > ANDROID_KEYSTORE_BASE64 > Update.');
+    console.error(`(Se recibieron ${keystore.length} caracteres; la llave correcta tiene unos 3468 y empieza con "MII")\n`);
+    process.exit(1);
+  }
+  fs.writeFileSync('android/app/chirpo.keystore', bytes);
   if (!gradle.includes('signingConfigs')) {
     gradle = gradle.replace(/(\n\s*buildTypes \{)/, `
     signingConfigs {
