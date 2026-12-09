@@ -3,7 +3,9 @@ import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { q, mapMessage, isMember, getChatsForUser } from './db.js';
+import fs from 'node:fs';
+import { q, mapMessage, isMember, getChatsForUser, contactIds } from './db.js';
+import { endPendingCall, getPendingCall } from './calls.js';
 import { signToken, requireAuth } from './auth.js';
 
 export const UPLOAD_DIR = process.env.UPLOAD_DIR || path.resolve('uploads');
@@ -21,7 +23,19 @@ const upload = multer({
   limits: { fileSize: MAX_MB * 1024 * 1024 },
 });
 
-const publicUser = (u) => ({ id: u.id, username: u.username, displayName: u.display_name, lastSeen: u.last_seen });
+const publicUser = (u) => ({
+  id: u.id, username: u.username, displayName: u.display_name, lastSeen: u.last_seen,
+  avatarUrl: u.avatar_url || null, about: u.about || '',
+});
+
+const avatarUpload = multer({
+  storage: multer.diskStorage({
+    destination: UPLOAD_DIR,
+    filename: (_req, _file, cb) => cb(null, `avatar-${crypto.randomUUID()}.jpg`),
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => cb(null, /^image\/(jpeg|png|webp)$/.test(file.mimetype)),
+});
 
 export function apiRouter(io) {
   const r = express.Router();
@@ -63,6 +77,88 @@ export function apiRouter(io) {
     const { rows } = await q('SELECT * FROM users WHERE id=$1', [req.user.id]);
     if (!rows[0]) return res.status(401).json({ error: 'Usuario no existe' });
     res.json(publicUser(rows[0]));
+  });
+
+  // ---------- Perfil ----------
+  // Avisa a mis contactos (y a mis otros dispositivos) que cambió mi perfil
+  async function broadcastProfile(userId) {
+    const { rows } = await q('SELECT * FROM users WHERE id=$1', [userId]);
+    const u = publicUser(rows[0]);
+    for (const uid of [userId, ...(await contactIds(userId))]) io.to(`user:${uid}`).emit('user:updated', u);
+    return u;
+  }
+
+  r.patch('/me', async (req, res) => {
+    const sets = [], vals = [];
+    if (req.body.displayName !== undefined) {
+      const name = String(req.body.displayName).trim().slice(0, 60);
+      if (!name) return res.status(400).json({ error: 'El nombre no puede ir vacío' });
+      vals.push(name); sets.push(`display_name=$${vals.length}`);
+    }
+    if (req.body.about !== undefined) {
+      vals.push(String(req.body.about).trim().slice(0, 140)); sets.push(`about=$${vals.length}`);
+    }
+    if (!sets.length) return res.status(400).json({ error: 'Nada que cambiar' });
+    vals.push(req.user.id);
+    await q(`UPDATE users SET ${sets.join(', ')} WHERE id=$${vals.length}`, vals);
+    res.json(await broadcastProfile(req.user.id));
+  });
+
+  function removeOldAvatar(url) {
+    if (url && /^\/uploads\/avatar-[\w-]+\.jpg$/.test(url)) fs.unlink(path.join(UPLOAD_DIR, path.basename(url)), () => {});
+  }
+
+  r.post('/me/avatar', avatarUpload.single('file'), async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: 'Sube una imagen JPG, PNG o WebP' });
+    const { rows } = await q('SELECT avatar_url FROM users WHERE id=$1', [req.user.id]);
+    await q('UPDATE users SET avatar_url=$1 WHERE id=$2', [`/uploads/${req.file.filename}`, req.user.id]);
+    removeOldAvatar(rows[0]?.avatar_url);
+    res.json(await broadcastProfile(req.user.id));
+  });
+
+  r.delete('/me/avatar', async (req, res) => {
+    const { rows } = await q('SELECT avatar_url FROM users WHERE id=$1', [req.user.id]);
+    await q('UPDATE users SET avatar_url=NULL WHERE id=$1', [req.user.id]);
+    removeOldAvatar(rows[0]?.avatar_url);
+    res.json(await broadcastProfile(req.user.id));
+  });
+
+  r.post('/me/password', async (req, res) => {
+    const { rows } = await q('SELECT password_hash FROM users WHERE id=$1', [req.user.id]);
+    if (!(await bcrypt.compare(String(req.body.current || ''), rows[0].password_hash)))
+      return res.status(400).json({ error: 'La contraseña actual no es correcta' });
+    const next = String(req.body.next || '');
+    if (next.length < 6) return res.status(400).json({ error: 'La nueva contraseña necesita al menos 6 caracteres' });
+    await q('UPDATE users SET password_hash=$1 WHERE id=$2', [await bcrypt.hash(next, 10), req.user.id]);
+    res.json({ ok: true });
+  });
+
+  // ---------- Notificaciones push ----------
+  r.post('/push/token', async (req, res) => {
+    const token = String(req.body.token || '').trim();
+    if (!token || token.length > 4096) return res.status(400).json({ error: 'Token inválido' });
+    await q(
+      `INSERT INTO push_tokens (token, user_id, platform) VALUES ($1,$2,$3)
+       ON CONFLICT (token) DO UPDATE SET user_id=$2, platform=$3, updated_at=now()`,
+      [token, req.user.id, String(req.body.platform || 'android').slice(0, 20)]
+    );
+    res.json({ ok: true });
+  });
+
+  r.delete('/push/token', async (req, res) => {
+    await q('DELETE FROM push_tokens WHERE token=$1 AND user_id=$2', [String(req.body.token || ''), req.user.id]);
+    res.json({ ok: true });
+  });
+
+  // Rechazar desde la notificación (con la app cerrada)
+  r.post('/calls/reject', async (req, res) => {
+    const call = getPendingCall(String(req.body.callId || ''));
+    if (call && call.toUserId === req.user.id) {
+      endPendingCall(call.callId);
+      io.to(`user:${call.fromUserId}`).emit('call:reject', { callId: call.callId, fromUserId: req.user.id });
+      io.to(`user:${req.user.id}`).emit('call:taken', { callId: call.callId });
+    }
+    res.json({ ok: true });
   });
 
   r.get('/users/search', async (req, res) => {

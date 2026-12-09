@@ -58,7 +58,8 @@ export async function getChatsForUser(userId, chatId = null) {
     `SELECT c.id, c.is_group, c.name, c.created_at,
        (SELECT json_agg(json_build_object(
            'id', u.id, 'username', u.username, 'displayName', u.display_name,
-           'lastSeen', u.last_seen, 'lastDelivered', m2.last_delivered, 'lastRead', m2.last_read))
+           'lastSeen', u.last_seen, 'avatarUrl', u.avatar_url, 'about', u.about,
+           'lastDelivered', m2.last_delivered, 'lastRead', m2.last_read))
         FROM chat_members m2 JOIN users u ON u.id = m2.user_id WHERE m2.chat_id = c.id) AS members,
        (SELECT row_to_json(x) FROM (
            SELECT msg.*, su.display_name AS sender_name FROM messages msg
@@ -81,4 +82,14 @@ export async function getChatsForUser(userId, chatId = null) {
       unread: r.unread,
     }))
     .sort((a, b) => new Date(b.lastMessage?.createdAt || b.createdAt) - new Date(a.lastMessage?.createdAt || a.createdAt));
+}
+
+// Usuarios con los que comparto algún chat
+export async function contactIds(userId) {
+  const { rows } = await q(
+    `SELECT DISTINCT b.user_id FROM chat_members a JOIN chat_members b ON a.chat_id = b.chat_id
+     WHERE a.user_id=$1 AND b.user_id <> $1`,
+    [userId]
+  );
+  return rows.map((r) => r.user_id);
 }

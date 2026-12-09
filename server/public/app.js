@@ -11,6 +11,9 @@ const S = {
   online: new Set(),
   typing: new Map(),       // chatId -> Map(userId -> {name, timer})
   socket: null,
+  users: new Map(),        // userId -> { displayName, avatarUrl, about, username }
+  nativeVisible: true,     // en la APK: si la app está en pantalla
+  pushToken: null,
 };
 const $ = (id) => document.getElementById(id);
 
@@ -38,10 +41,16 @@ function fmtListTime(d) {
   return new Date(d).toLocaleDateString([], { day: '2-digit', month: '2-digit', year: '2-digit' });
 }
 function setAvatar(el, name, id, isOnline = false) {
-  el.textContent = initials(name);
-  el.style.background = colorFor(id);
+  const url = id > 0 ? S.users.get(id)?.avatarUrl : null;
+  el.textContent = url ? '' : initials(name);
+  el.style.background = url ? `#ddd url("${url}") center/cover no-repeat` : colorFor(id);
+  el.classList.toggle('has-photo', !!url);
   el.classList.toggle('online', isOnline);
 }
+function rememberUsers(list) {
+  for (const u of list || []) if (u?.id) S.users.set(u.id, { ...(S.users.get(u.id) || {}), ...u });
+}
+const isVisible = () => !document.hidden && S.nativeVisible;
 
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
@@ -84,7 +93,11 @@ $('auth-form').onsubmit = async (e) => {
   } catch (err) { $('auth-error').textContent = err.message; }
 };
 $('btn-logout').onclick = () => { if (confirm('¿Cerrar sesión?')) logout(); };
-function logout() {
+async function logout() {
+  try {
+    if (S.pushToken) await api('/push/token', { method: 'DELETE', json: { token: S.pushToken } });
+  } catch {}
+  if (Native) await Native.call('clearSession').catch(() => {});
   localStorage.removeItem('token');
   location.reload();
 }
@@ -94,15 +107,18 @@ async function start() {
   try { S.me = await api('/me'); } catch { S.token = null; localStorage.removeItem('token'); return showAuth(); }
   $('auth').classList.add('hidden');
   $('app').classList.remove('hidden');
-  $('me-name').textContent = S.me.displayName;
+  rememberUsers([S.me]);
   setAvatar($('me-avatar'), S.me.displayName, S.me.id);
 
   const chats = await api('/chats');
-  chats.forEach((c) => S.chats.set(c.id, c));
+  chats.forEach((c) => { S.chats.set(c.id, c); rememberUsers(c.members); });
   renderChatList();
   connectSocket();
-  try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch?.(() => {}); } catch {}
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  if (Native) startNative();
+  else {
+    try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()?.catch?.(() => {}); } catch {}
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
 }
 function showAuth() { $('auth').classList.remove('hidden'); $('app').classList.add('hidden'); }
 
@@ -112,7 +128,8 @@ function connectSocket() {
   sk.on('connect', () => sk.emit('presence:list', null, (ids) => { S.online = new Set(ids); renderChatList(); renderHeader(); }));
   sk.on('connect_error', (e) => { if (e.message === 'No autorizado') logout(); });
   sk.on('message:new', onMessage);
-  sk.on('chat:new', (chat) => { S.chats.set(chat.id, chat); renderChatList(); });
+  sk.on('chat:new', (chat) => { S.chats.set(chat.id, chat); rememberUsers(chat.members); renderChatList(); });
+  sk.on('user:updated', onUserUpdated);
   sk.on('receipt', onReceipt);
   sk.on('typing', onTyping);
   sk.on('presence', ({ userId, online, lastSeen }) => {
@@ -165,6 +182,7 @@ $('search').oninput = () => {
   if (!term) { $('search-results').classList.add('hidden'); $('chat-list').classList.remove('hidden'); return; }
   searchTimer = setTimeout(async () => {
     const users = await api(`/users/search?q=${encodeURIComponent(term)}`);
+    rememberUsers(users);
     const ul = $('search-results');
     ul.innerHTML = users.length ? '' : '<li class="hint">Nadie con ese nombre</li>';
     for (const u of users) {
@@ -211,6 +229,7 @@ $('group-search').oninput = () => {
     const term = $('group-search').value.trim();
     if (!term) return ($('group-results').innerHTML = '');
     const users = await api(`/users/search?q=${encodeURIComponent(term)}`);
+    rememberUsers(users);
     $('group-results').innerHTML = '';
     for (const u of users) {
       const li = document.createElement('li');
@@ -347,7 +366,7 @@ async function loadOlder() {
 function markRead() {
   const chat = S.chats.get(S.current);
   const list = S.messages.get(S.current);
-  if (!chat || !list?.length || document.hidden) return;
+  if (!chat || !list?.length || !isVisible()) return;
   const last = list[list.length - 1];
   if (chat.unread || last.senderId !== S.me.id) S.socket?.emit('message:read', { chatId: chat.id, messageId: last.id });
   chat.unread = 0;
@@ -364,7 +383,7 @@ function onMessage(m) {
   clearTyping(m.chatId, m.senderId);
   if (m.senderId !== S.me.id) {
     S.socket.emit('message:delivered', { chatId: m.chatId, messageId: m.id });
-    if (S.current === m.chatId && !document.hidden) markRead();
+    if (S.current === m.chatId && isVisible()) markRead();
     else {
       chat.unread = (chat.unread || 0) + 1;
       notify(chat, m);
@@ -412,6 +431,13 @@ function clearTyping(chatId, userId) {
 }
 
 function notify(chat, m) {
+  if (Native) {
+    // Con Firebase el aviso lo manda el servidor; sin Firebase lo muestra la app si sigue viva en segundo plano
+    if (!S.pushToken && !isVisible()) {
+      Native.call('showMessageNotification', { chatId: chat.id, title: chatTitle(chat), body: (chat.isGroup ? m.senderName + ': ' : '') + previewText(m) }).catch(() => {});
+    }
+    return;
+  }
   if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
   const n = new Notification(chatTitle(chat), { body: (chat.isGroup ? m.senderName + ': ' : '') + previewText(m), tag: 'chat-' + chat.id, icon: '/icon.svg' });
   n.onclick = () => { window.focus(); openChat(chat.id); n.close(); };
@@ -545,6 +571,8 @@ const Call = {
     sk.on('call:end', (d) => d.callId === this.info?.callId && this.cleanup(this.info.outgoing ? 'Llamada terminada' : null));
     sk.on('call:reject', (d) => d.callId === this.info?.callId && this.cleanup(d.reason === 'busy' ? 'Ocupado' : 'Llamada rechazada'));
     sk.on('call:taken', (d) => d.callId === this.info?.callId && !this.pc && this.cleanup());
+    // Al conectar: ¿hay alguna llamada sonándome? (por ejemplo, si abrí la app desde la notificación)
+    sk.on('connect', () => sk.emit('call:pending', null, (list) => (list || []).forEach((d) => this.onOffer(d))));
     $('call-hangup').onclick = () => this.hangup();
     $('incoming-accept').onclick = () => this.accept();
     $('incoming-reject').onclick = () => this.reject();
@@ -611,20 +639,32 @@ const Call = {
   },
 
   onOffer(d) {
+    if (this.info?.callId === d.callId) return; // ya la estoy mostrando (llegó de nuevo al reconectar)
     if (this.info) return this.sk.emit('call:reject', { callId: d.callId, toUserId: d.fromUserId, reason: 'busy' });
     this.info = { callId: d.callId, chatId: d.chatId, peerId: d.fromUserId, peerName: d.fromName, video: d.video, outgoing: false, offer: d.sdp };
+    this.pendingIce = [...(d.ice || [])];
+    // Contestó desde la notificación del teléfono: entra directo
+    if (this.autoAnswer === d.callId) { this.autoAnswer = null; return this.accept(); }
     $('incoming-name').textContent = d.fromName;
     $('incoming-kind').textContent = d.video ? 'Videollamada entrante' : 'Llamada de voz entrante';
     setAvatar($('incoming-avatar'), d.fromName, d.fromUserId);
     $('incoming').classList.remove('hidden');
-    this.playRing();
     this.ringTimer = setTimeout(() => this.cleanup(), 45000);
+    if (Native) {
+      if (isVisible()) Native.call('cancelCallNotification', { callId: d.callId }).catch(() => {});
+      // App viva en segundo plano y sin Firebase: la app misma muestra la llamada
+      else if (!S.pushToken) Native.call('showIncomingCall', { callId: d.callId, chatId: d.chatId, fromName: d.fromName, video: !!d.video }).catch(() => {});
+      if (isVisible()) this.playRing();
+      return;
+    }
+    this.playRing();
     if (document.hidden && 'Notification' in window && Notification.permission === 'granted')
       new Notification(d.fromName, { body: $('incoming-kind').textContent, tag: 'call', icon: '/icon.svg' });
   },
 
   async accept() {
     $('incoming').classList.add('hidden');
+    if (Native) Native.call('cancelCallNotification', { callId: this.info.callId }).catch(() => {});
     if (W.chatId) W.off();
     this.stopRing();
     clearTimeout(this.ringTimer);
@@ -685,6 +725,7 @@ const Call = {
     }
     clearTimeout(this.ringTimer); clearInterval(this.clock);
     this.stopRing();
+    if (Native && !info.outgoing) Native.call('cancelCallNotification', { callId: info.callId }).catch(() => {});
     this.pc?.close();
     this.local?.getTracks().forEach((t) => t.stop());
     $('remote-video').srcObject = null; $('local-video').srcObject = null;
@@ -825,6 +866,8 @@ const W = {
       this.chatId = chatId;
       this.states.set(chatId, st);
       this.keepAwake();
+      // En la APK: servicio de Android para seguir escuchando con la app minimizada o el celular bloqueado
+      if (Native) Native.call('walkieStart', { title: 'Walkie: ' + chatTitle(S.chats.get(chatId)), status: 'Escuchando…' }).catch(() => {});
       this.beep(660, 0.08); setTimeout(() => this.beep(990, 0.08), 100);
       this.refresh();
     });
@@ -845,6 +888,7 @@ const W = {
     try { this.src?.disconnect(); this.node?.disconnect(); this.sink?.disconnect(); } catch {}
     Object.assign(this, { stream: null, src: null, node: null, sink: null, chatId: null, inBuf: [], playTime: 0 });
     this.wakeLock?.release().catch(() => {}); this.wakeLock = null;
+    if (Native) { Native.call('walkieStop').catch(() => {}); this.nativeKey = null; }
   },
 
   // Mantiene la pantalla encendida mientras el walkie está prendido
@@ -923,7 +967,7 @@ const W = {
   },
 
   beep(freq, dur) {
-    if (!this.ctx) return;
+    if (!this.ctx || localStorage.getItem('beeps') === '0') return;
     const o = this.ctx.createOscillator(), g = this.ctx.createGain();
     o.type = 'square'; o.frequency.value = freq; g.gain.value = 0.05;
     o.connect(g).connect(this.ctx.destination);
@@ -942,6 +986,12 @@ const W = {
       const sp = this.speakingText(this.chatId);
       $('wb-status').textContent = this.talking ? 'Estás hablando…' : sp || `${this.othersOn(this.chatId).length} más escuchando`;
       $('walkie-bar').classList.toggle('speaking', !!sp || this.talking);
+      // Actualiza la notificación del walkie en el teléfono
+      if (Native) {
+        const n = { title: $('wb-title').textContent, status: $('wb-status').textContent, talking: this.talking, canTalk: this.othersOn(this.chatId).length > 0 };
+        const key = JSON.stringify(n);
+        if (key !== this.nativeKey) { this.nativeKey = key; Native.call('walkieUpdate', n).catch(() => {}); }
+      }
     }
     const chat = S.chats.get(S.current);
     const here = !!chat && this.chatId === chat.id;
@@ -971,6 +1021,206 @@ const W = {
       : 'Mantén presionado para hablar';
   },
 };
+
+
+// ======================= App de Android (APK) =======================
+// Cuando la página corre dentro de la APK, Capacitor deja un puente hacia el código nativo
+// (plugin "Chirpo"): servicio del walkie en segundo plano, notificaciones push y llamadas.
+const Native = (() => {
+  const cap = window.Capacitor;
+  try {
+    if (!cap?.isNativePlatform?.() || !cap.nativePromise) return null;
+    if (!(cap.PluginHeaders || []).some((p) => p.name === 'Chirpo')) return null;
+  } catch { return null; }
+  return {
+    call: (method, options = {}) => cap.nativePromise('Chirpo', method, options),
+    on: (event, cb) => cap.addListener('Chirpo', event, cb),
+  };
+})();
+if (Native) document.documentElement.classList.add('native');
+
+async function startNative() {
+  Native.on('appState', ({ visible }) => {
+    S.nativeVisible = !!visible;
+    if (visible) { markRead(); renderChatList(); if (W.chatId) W.keepAwake(); }
+  });
+  Native.on('walkieAction', ({ action }) => {
+    if (action === 'off') return W.off();
+    if (action === 'talk') return W.pressing ? W.talkEnd() : W.talkStart();
+  });
+  Native.on('launchAction', handleLaunch);
+  await Native.call('setSession', { token: S.token, server: location.origin }).catch(() => {});
+  try {
+    const st = await Native.call('getState');
+    S.nativeVisible = st.visible !== false;
+  } catch {}
+  registerPush();
+  handleLaunch(await Native.call('consumeLaunchAction').catch(() => null));
+}
+
+async function registerPush() {
+  try {
+    const { token } = await Native.call('getPushToken');
+    if (!token) return;
+    await api('/push/token', { method: 'POST', json: { token, platform: 'android' } });
+    S.pushToken = token;
+  } catch (e) {
+    S.pushToken = null;
+    console.log('Push no disponible:', e?.message || e);
+  }
+  renderNotifStatus();
+}
+
+// Qué hacer cuando la app se abre desde una notificación
+function handleLaunch(a) {
+  if (!a?.action) return;
+  if (a.action === 'openChat' && a.chatId) {
+    const id = Number(a.chatId);
+    if (S.chats.has(id)) openChat(id);
+    else api('/chats').then((cs) => { cs.forEach((c) => { S.chats.set(c.id, c); rememberUsers(c.members); }); renderChatList(); if (S.chats.has(id)) openChat(id); });
+  }
+  if (a.action === 'answerCall' && a.callId) {
+    if (Call.info?.callId === a.callId && !Call.pc) Call.accept();
+    else { Call.autoAnswer = a.callId; S.socket?.connected && S.socket.emit('call:pending', null, (list) => (list || []).forEach((d) => Call.onOffer(d))); }
+  }
+  if (a.action === 'showCall' && a.callId) {
+    S.socket?.connected && S.socket.emit('call:pending', null, (list) => (list || []).forEach((d) => Call.onOffer(d)));
+  }
+}
+
+// ======================= Perfil y ajustes =======================
+function onUserUpdated(u) {
+  rememberUsers([u]);
+  for (const c of S.chats.values()) {
+    const m = c.members.find((x) => x.id === u.id);
+    if (m) Object.assign(m, { displayName: u.displayName, avatarUrl: u.avatarUrl, about: u.about });
+  }
+  if (u.id === S.me.id) {
+    Object.assign(S.me, u);
+    setAvatar($('me-avatar'), S.me.displayName, S.me.id);
+    if (!$('settings').classList.contains('hidden')) renderSettings(false);
+  }
+  renderChatList();
+  if (S.current) renderHeader();
+}
+
+function openSettings() {
+  renderSettings(true);
+  $('settings').classList.remove('hidden');
+}
+$('btn-settings').onclick = openSettings;
+$('me-btn').onclick = openSettings;
+$('settings-back').onclick = () => $('settings').classList.add('hidden');
+
+function renderSettings(fillForm) {
+  setAvatar($('settings-avatar'), S.me.displayName, S.me.id);
+  $('photo-remove').classList.toggle('hidden', !S.me.avatarUrl);
+  $('set-username').textContent = '@' + S.me.username;
+  if (fillForm) {
+    $('set-name').value = S.me.displayName;
+    $('set-about').value = S.me.about || '';
+    $('profile-msg').textContent = ''; $('pw-msg').textContent = '';
+    $('password-form').reset();
+  }
+  $('set-beeps').checked = localStorage.getItem('beeps') !== '0';
+  renderNotifStatus();
+}
+
+function renderNotifStatus() {
+  const el = $('notif-status');
+  if (!el) return;
+  if (Native) el.textContent = S.pushToken ? 'Activadas: te llegan mensajes y llamadas aunque la app esté cerrada.' : 'Solo mientras la app está abierta o con el walkie encendido. (El servidor todavía no tiene Firebase configurado.)';
+  else el.textContent = 'En el navegador te avisamos mientras la página esté abierta. Para avisos con la app cerrada instala la APK.';
+}
+
+$('set-beeps').onchange = () => localStorage.setItem('beeps', $('set-beeps').checked ? '1' : '0');
+
+function formMsg(el, text, ok) { el.textContent = text; el.className = 'form-msg ' + (ok ? 'ok' : 'err'); }
+
+$('profile-form').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const u = await api('/me', { method: 'PATCH', json: { displayName: $('set-name').value, about: $('set-about').value } });
+    onUserUpdated(u);
+    formMsg($('profile-msg'), 'Guardado', true);
+  } catch (err) { formMsg($('profile-msg'), err.message, false); }
+};
+
+$('password-form').onsubmit = async (e) => {
+  e.preventDefault();
+  if ($('pw-next').value !== $('pw-confirm').value) return formMsg($('pw-msg'), 'Las contraseñas nuevas no coinciden', false);
+  try {
+    await api('/me/password', { method: 'POST', json: { current: $('pw-current').value, next: $('pw-next').value } });
+    $('password-form').reset();
+    formMsg($('pw-msg'), 'Contraseña cambiada', true);
+  } catch (err) { formMsg($('pw-msg'), err.message, false); }
+};
+
+// Foto de perfil: se recorta en cuadrado y se reduce a 512 px antes de subirla
+$('photo-btn').onclick = () => $('photo-input').click();
+$('photo-input').onchange = async () => {
+  const file = $('photo-input').files[0];
+  $('photo-input').value = '';
+  if (!file) return;
+  $('photo-status').textContent = 'Subiendo…';
+  try {
+    const blob = await squareImage(file, 512);
+    const fd = new FormData();
+    fd.append('file', blob, 'foto.jpg');
+    const res = await fetch('/api/me/avatar', { method: 'POST', headers: { Authorization: `Bearer ${S.token}` }, body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'No se pudo subir la foto');
+    onUserUpdated(data);
+    $('photo-status').textContent = '';
+  } catch (err) { $('photo-status').textContent = err.message; }
+};
+$('photo-remove').onclick = async () => {
+  if (!confirm('¿Quitar tu foto de perfil?')) return;
+  try { onUserUpdated(await api('/me/avatar', { method: 'DELETE' })); } catch (err) { $('photo-status').textContent = err.message; }
+};
+
+function squareImage(file, size) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = Math.min(size, side);
+      canvas.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('No se pudo procesar la imagen'))), 'image/jpeg', 0.85);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Ese archivo no es una imagen válida')); };
+    img.src = url;
+  });
+}
+
+// ======================= Información del contacto / grupo =======================
+$('chat-info-btn').onclick = () => {
+  const chat = S.chats.get(S.current);
+  if (!chat) return;
+  const other = otherMember(chat);
+  $('info-name').textContent = chatTitle(chat);
+  setAvatar($('info-avatar'), chatTitle(chat), chatAvatarId(chat));
+  $('info-username').textContent = chat.isGroup ? `Grupo · ${chat.members.length} miembros` : '@' + (other?.username || '');
+  $('info-about').textContent = chat.isGroup ? '' : (S.users.get(other?.id)?.about || other?.about || '');
+  const ul = $('info-members');
+  ul.classList.toggle('hidden', !chat.isGroup);
+  ul.innerHTML = '';
+  if (chat.isGroup) {
+    for (const m of chat.members) {
+      const li = document.createElement('li');
+      const about = S.users.get(m.id)?.about || m.about || '';
+      li.innerHTML = `<span class="avatar"></span><div class="info"><div class="name">${esc(m.id === S.me.id ? 'Tú' : m.displayName)}</div><div class="preview">${esc(about || '@' + m.username)}</div></div>`;
+      setAvatar(li.querySelector('.avatar'), m.displayName, m.id);
+      ul.appendChild(li);
+    }
+  }
+  $('info-modal').classList.remove('hidden');
+};
+$('info-close').onclick = () => $('info-modal').classList.add('hidden');
+$('info-modal').onclick = (e) => { if (e.target === $('info-modal')) $('info-modal').classList.add('hidden'); };
 
 // ======================= Inicio =======================
 S.token ? start() : showAuth();

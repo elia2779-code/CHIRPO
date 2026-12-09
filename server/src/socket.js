@@ -1,6 +1,8 @@
 import { verifyToken } from './auth.js';
 import { q, mapMessage, isMember, memberIds } from './db.js';
 import { setupWalkie } from './walkie.js';
+import { pushToUsers } from './push.js';
+import { addPendingCall, addIce, endPendingCall, pendingCallsFor } from './calls.js';
 
 const online = new Map(); // userId -> número de conexiones abiertas
 const MAX_TEXT = 4000;
@@ -32,6 +34,36 @@ export function setupSocket(io) {
       [userId]
     );
     return rows.map((r) => r.user_id);
+  }
+
+  // Nombre actual (el del token puede ser viejo si la persona se cambió el nombre)
+  async function nameOf(userId) {
+    const { rows } = await q('SELECT display_name FROM users WHERE id=$1', [userId]);
+    return rows[0]?.display_name || 'Alguien';
+  }
+
+  function preview(m) {
+    switch (m.type) {
+      case 'image': return 'Foto' + (m.body ? ': ' + m.body : '');
+      case 'audio': return 'Nota de voz';
+      case 'file': return 'Archivo: ' + (m.fileName || '');
+      default: return m.body || '';
+    }
+  }
+
+  // Aviso push a los demás miembros (sus teléfonos lo muestran solo si la app no está abierta)
+  async function pushMessage(chatId, msg) {
+    const { rows } = await q('SELECT is_group, name FROM chats WHERE id=$1', [chatId]);
+    const chat = rows[0];
+    const others = (await memberIds(chatId)).filter((id) => id !== msg.senderId);
+    await pushToUsers(others, {
+      type: 'message',
+      chatId,
+      messageId: msg.id,
+      title: chat?.is_group ? chat.name : msg.senderName,
+      body: (chat?.is_group ? `${msg.senderName}: ` : '') + preview(msg).slice(0, 300),
+      sender: msg.senderName,
+    }, 24 * 3600);
   }
 
   async function broadcastPresence(userId, isOnline, lastSeen = null) {
@@ -105,10 +137,11 @@ export function setupSocket(io) {
            data.mime ? String(data.mime).slice(0, 100) : null,
            Number(data.durationMs) || null]
         );
-        const msg = mapMessage({ ...rows[0], sender_name: socket.user.name });
+        const msg = mapMessage({ ...rows[0], sender_name: await nameOf(me) });
         await q('UPDATE chat_members SET last_delivered=$3, last_read=$3 WHERE chat_id=$1 AND user_id=$2', [chatId, me, msg.id]);
         reply({ message: msg });
         await toChat(chatId, 'message:new', msg);
+        pushMessage(chatId, msg).catch(console.error);
       } catch (e) {
         console.error(e);
         reply({ error: 'No se pudo enviar' });
@@ -133,20 +166,29 @@ export function setupSocket(io) {
     socket.on('call:offer', async (d = {}) => {
       const to = Number(d.toUserId), chatId = Number(d.chatId);
       if (!(await isMember(chatId, me)) || !(await isMember(chatId, to))) return;
-      io.to(`user:${to}`).emit('call:offer', {
-        callId: d.callId, chatId, fromUserId: me, fromName: socket.user.name, video: !!d.video, sdp: d.sdp,
-      });
+      const call = { callId: String(d.callId), chatId, fromUserId: me, fromName: await nameOf(me), toUserId: to, video: !!d.video, sdp: d.sdp };
+      io.to(`user:${to}`).emit('call:offer', call);
+      // Queda "sonando" para que el otro la reciba aunque tenga la app cerrada (aviso push)
+      addPendingCall(call);
+    });
+    // Llamadas que me están sonando (por si abrí la app desde la notificación)
+    socket.on('call:pending', (_d, ack) => {
+      if (typeof ack === 'function') ack(pendingCallsFor(me));
     });
     socket.on('call:answer', (d = {}) => {
+      endPendingCall(String(d.callId));
       io.to(`user:${Number(d.toUserId)}`).emit('call:answer', { callId: d.callId, fromUserId: me, sdp: d.sdp });
       // Deja de sonar en mis otros dispositivos
       socket.to(`user:${me}`).emit('call:taken', { callId: d.callId });
     });
     socket.on('call:ice', (d = {}) => {
+      // Guarda los candidatos del que llama mientras el otro todavía no contesta
+      addIce(String(d.callId), me, d.candidate);
       io.to(`user:${Number(d.toUserId)}`).emit('call:ice', { callId: d.callId, fromUserId: me, candidate: d.candidate });
     });
     for (const ev of ['call:end', 'call:reject']) {
       socket.on(ev, (d = {}) => {
+        endPendingCall(String(d.callId));
         io.to(`user:${Number(d.toUserId)}`).emit(ev, { callId: d.callId, fromUserId: me, reason: d.reason });
         if (ev === 'call:reject') socket.to(`user:${me}`).emit('call:taken', { callId: d.callId });
       });
@@ -159,7 +201,7 @@ export function setupSocket(io) {
         `INSERT INTO messages (chat_id, sender_id, type, body, duration_ms) VALUES ($1,$2,'call',$3,$4) RETURNING *`,
         [chatId, me, d.video ? 'video' : 'voz', Number(d.durationMs) || 0]
       );
-      const msg = mapMessage({ ...rows[0], sender_name: socket.user.name });
+      const msg = mapMessage({ ...rows[0], sender_name: await nameOf(me) });
       await toChat(chatId, 'message:new', msg);
       if (typeof ack === 'function') ack({ message: msg });
     });

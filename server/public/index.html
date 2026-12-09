@@ -29,14 +29,12 @@
   <main id="app" class="app hidden">
     <aside id="sidebar" class="sidebar">
       <header class="bar">
-        <div class="me"><span id="me-avatar" class="avatar"></span><b id="me-name"></b></div>
+        <button id="me-btn" class="me" aria-label="Ajustes y perfil"><span id="me-avatar" class="avatar"></span><b class="brand">CHIRPO</b></button>
         <div class="actions">
           <button id="btn-new-group" title="Nuevo grupo" aria-label="Nuevo grupo">
             <svg viewBox="0 0 24 24"><path d="M16 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm-8 0a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0 2c-2.3 0-7 1.2-7 3.5V19h14v-2.5C15 14.2 10.3 13 8 13zm8 0c-.3 0-.6 0-1 .1 1.2.8 2 2 2 3.4V19h6v-2.5c0-2.3-4.7-3.5-7-3.5z"/></svg>
           </button>
-          <button id="btn-logout" title="Cerrar sesión" aria-label="Cerrar sesión">
-            <svg viewBox="0 0 24 24"><path d="M16 17v-3H9v-4h7V7l5 5-5 5zM14 2a2 2 0 0 1 2 2v2h-2V4H5v16h9v-2h2v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9z"/></svg>
-          </button>
+          <button id="btn-settings" title="Ajustes" aria-label="Ajustes"><svg viewBox="0 0 24 24"><path d="M19.4 13a7.6 7.6 0 0 0 0-2l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.3 7.3 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.5h-4a.5.5 0 0 0-.5.4l-.4 2.7a7.6 7.6 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.6 7.6 0 0 0 0 2l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5c.1.2.4.3.6.2l2.5-1c.5.4 1.1.7 1.7 1l.4 2.6c0 .3.2.5.5.5h4c.3 0 .5-.2.5-.4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1c.2.1.5 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg></button>
         </div>
       </header>
       <div id="walkie-bar" class="walkie-bar hidden">
@@ -47,6 +45,47 @@
       <div class="search"><input id="search" placeholder="Buscar o empezar un chat nuevo"></div>
       <ul id="search-results" class="list hidden"></ul>
       <ul id="chat-list" class="list"></ul>
+
+      <!-- Ajustes -->
+      <section id="settings" class="settings hidden">
+        <header class="bar"><button id="settings-back" class="back-light" aria-label="Volver"><svg viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/></svg></button><b>Ajustes</b></header>
+        <div class="settings-body">
+          <div class="profile-photo">
+            <button id="photo-btn" class="photo-btn" aria-label="Cambiar foto de perfil">
+              <span id="settings-avatar" class="avatar huge"></span>
+              <span class="photo-overlay"><svg viewBox="0 0 24 24"><path d="M12 8.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM20 5h-3.2l-1.8-2H9L7.2 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z"/></svg><small>Cambiar foto</small></span>
+            </button>
+            <input type="file" id="photo-input" accept="image/*" hidden>
+            <button id="photo-remove" class="link-btn hidden">Quitar foto</button>
+            <p id="photo-status" class="hint"></p>
+          </div>
+          <form id="profile-form" class="card">
+            <label>Tu nombre<input id="set-name" maxlength="60" required></label>
+            <label>Info<input id="set-about" maxlength="140" placeholder="Ej. Disponible, En el trabajo…"></label>
+            <small class="hint">Usuario: <b id="set-username"></b> (así te encuentran los demás)</small>
+            <p id="profile-msg" class="form-msg"></p>
+            <button type="submit" class="primary">Guardar</button>
+          </form>
+          <form id="password-form" class="card">
+            <b>Cambiar contraseña</b>
+            <input id="pw-current" type="password" placeholder="Contraseña actual" autocomplete="current-password" required>
+            <input id="pw-next" type="password" placeholder="Nueva contraseña (mínimo 6)" autocomplete="new-password" required>
+            <input id="pw-confirm" type="password" placeholder="Repite la nueva contraseña" autocomplete="new-password" required>
+            <p id="pw-msg" class="form-msg"></p>
+            <button type="submit" class="primary">Cambiar contraseña</button>
+          </form>
+          <div class="card">
+            <b>Walkie-talkie</b>
+            <label class="switch-row"><span>Pitidos al hablar y escuchar</span><input type="checkbox" id="set-beeps"></label>
+          </div>
+          <div id="notif-card" class="card">
+            <b>Notificaciones</b>
+            <small id="notif-status" class="hint"></small>
+          </div>
+          <button id="btn-logout" class="danger-btn">Cerrar sesión</button>
+          <p class="hint center">CHIRPO</p>
+        </div>
+      </section>
     </aside>
 
     <section id="chat" class="chat empty">
@@ -58,8 +97,10 @@
         <button id="btn-back" class="back" aria-label="Volver">
           <svg viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/></svg>
         </button>
-        <span id="chat-avatar" class="avatar"></span>
-        <div class="title"><b id="chat-name"></b><small id="chat-status"></small></div>
+        <button id="chat-info-btn" class="chat-info-btn" aria-label="Ver información del chat">
+          <span id="chat-avatar" class="avatar"></span>
+          <span class="title"><b id="chat-name"></b><small id="chat-status"></small></span>
+        </button>
         <div class="actions">
           <button id="btn-walkie" class="walkie-btn" title="Walkie-talkie" aria-label="Encender o apagar walkie-talkie"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg></button>
           <button id="btn-video" title="Videollamada" aria-label="Videollamada">
@@ -109,6 +150,18 @@
       </footer>
     </section>
   </main>
+
+  <!-- Información del contacto o grupo -->
+  <div id="info-modal" class="modal hidden">
+    <div class="modal-card center">
+      <span id="info-avatar" class="avatar huge"></span>
+      <h2 id="info-name"></h2>
+      <p id="info-username" class="hint"></p>
+      <p id="info-about"></p>
+      <ul id="info-members" class="list small hidden"></ul>
+      <div class="row"><button type="button" id="info-close" class="ghost">Cerrar</button></div>
+    </div>
+  </div>
 
   <!-- Nuevo grupo -->
   <div id="group-modal" class="modal hidden">

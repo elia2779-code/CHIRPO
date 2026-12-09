@@ -24,7 +24,7 @@ const io = new Server(server, { maxHttpBufferSize: 1e6 });
 
 app.get('/health', (_req, res) => res.json({ ok: true }));
 app.use('/api', apiRouter(io));
-app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d', index: false }));
+app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d', index: false }), (_req, res) => res.status(404).end());
 app.use(express.static(path.join(__dirname, '..', 'public')));
 // Cualquier otra ruta devuelve la app
 app.use((_req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));

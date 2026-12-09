@@ -27,6 +27,8 @@ services:
       TURN_HOST: ${DOMAIN:?Falta la variable DOMAIN}
       TURN_SECRET: ${TURN_SECRET}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
+      # Opcional: JSON de la cuenta de servicio de Firebase para notificaciones con la app cerrada
+      FIREBASE_SERVICE_ACCOUNT: ${FIREBASE_SERVICE_ACCOUNT:-}
     volumes:
       - uploads:/data/uploads
     # Tu proxy (Nginx) apunta a http://IP-DEL-SERVIDOR:3090 con WebSockets activados
