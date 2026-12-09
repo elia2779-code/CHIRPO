@@ -67,7 +67,13 @@ jobs:
         working-directory: mobile/android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          # Si el servidor de librerías responde "demasiadas solicitudes", espera y vuelve a intentar
+          for i in 1 2 3; do
+            ./gradlew assembleDebug --no-daemon && exit 0
+            echo "Intento $i falló; reintentando en $((i * 30)) segundos…"
+            sleep $((i * 30))
+          done
+          exit 1
 
       - name: Subir APK
         uses: actions/upload-artifact@v4
