@@ -7,6 +7,7 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
@@ -42,6 +43,19 @@ public class MainActivity extends BridgeActivity {
                 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1001);
         }
+        // Botón atrás: primero cierra lo que esté abierto en la app (foto, ventana, ajustes, chat).
+        // En la lista de chats, manda la app al fondo sin cerrarla (así siguen el walkie y los avisos).
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+                if (wv == null) { moveTaskToBack(true); return; }
+                wv.evaluateJavascript("(window.chirpoBack && window.chirpoBack()) ? 'y' : 'n'", result -> {
+                    if (!"\"y\"".equals(result)) moveTaskToBack(true);
+                });
+            }
+        });
+
         handleIntent(getIntent());
     }
 

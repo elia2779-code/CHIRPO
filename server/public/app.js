@@ -231,10 +231,10 @@ const groupSel = new Map();
 $('btn-new-group').onclick = () => {
   groupSel.clear(); renderChips();
   $('group-name').value = ''; $('group-search').value = ''; $('group-results').innerHTML = ''; $('group-error').textContent = '';
-  $('group-modal').classList.remove('hidden');
+  showModal('group-modal');
   $('group-name').focus();
 };
-$('group-cancel').onclick = () => $('group-modal').classList.add('hidden');
+$('group-cancel').onclick = () => hideModal('group-modal');
 function renderChips() {
   $('group-chips').innerHTML = '';
   for (const [id, name] of groupSel) {
@@ -267,7 +267,7 @@ $('group-form').onsubmit = async (e) => {
   try {
     const chat = await api('/chats', { method: 'POST', json: { name: $('group-name').value, memberIds: [...groupSel.keys()] } });
     S.chats.set(chat.id, chat);
-    $('group-modal').classList.add('hidden');
+    hideModal('group-modal');
     renderChatList();
     openChat(chat.id);
   } catch (err) { $('group-error').textContent = err.message; }
@@ -276,6 +276,7 @@ $('group-form').onsubmit = async (e) => {
 // ======================= Conversación =======================
 async function openChat(id) {
   S.current = id;
+  Back.push('chat', closeChat);
   const chat = S.chats.get(id);
   $('chat').classList.remove('empty');
   $('app').classList.add('in-chat');
@@ -293,7 +294,11 @@ async function openChat(id) {
   renderChatList();
   if (matchMedia('(min-width: 761px)').matches) $('text').focus();
 }
-$('btn-back').onclick = () => { S.current = null; $('app').classList.remove('in-chat'); $('chat').classList.add('empty'); renderChatList(); W.render(); };
+function closeChat() {
+  S.current = null; $('app').classList.remove('in-chat'); $('chat').classList.add('empty'); renderChatList(); W.render();
+  Back.drop('chat');
+}
+$('btn-back').onclick = closeChat;
 
 function renderHeader() {
   const chat = S.chats.get(S.current);
@@ -379,7 +384,10 @@ function renderMessages(scrollToEnd = false) {
   });
   box.innerHTML = html;
   box.querySelectorAll('img.photo').forEach((img) => {
-    img.onclick = () => { $('viewer-img').src = img.src; $('viewer').classList.remove('hidden'); };
+    img.onclick = () => {
+      const m = (S.messages.get(S.current) || []).find((x) => x.id === Number(img.closest('.msg')?.dataset.id));
+      Viewer.open(img.src, m ? `${m.senderId === S.me.id ? 'Tú' : m.senderName} · ${fmtDay(m.createdAt)} ${fmtTime(m.createdAt)}` : '');
+    };
     img.onload = () => { if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight; };
   });
   box.querySelectorAll('[data-copy]').forEach((b) => {
@@ -393,7 +401,7 @@ function renderMessages(scrollToEnd = false) {
   if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight;
   else if (scrollToEnd === 'keep') box.scrollTop = box.scrollHeight - prevHeight + prevTop;
 }
-$('viewer').onclick = () => $('viewer').classList.add('hidden');
+
 
 async function loadOlder() {
   const id = S.current;
@@ -551,11 +559,15 @@ async function uploadFile(blob, name) {
 
 // ======================= Adjuntar (menú del clip) =======================
 const attachMenu = $('attach-menu');
-$('btn-attach').onclick = (e) => { e.stopPropagation(); attachMenu.classList.toggle('hidden'); };
-document.addEventListener('click', (e) => { if (!attachMenu.contains(e.target)) attachMenu.classList.add('hidden'); });
+function closeAttach() { if (!attachMenu.classList.contains('hidden')) { attachMenu.classList.add('hidden'); Back.drop('attach'); } }
+$('btn-attach').onclick = (e) => {
+  e.stopPropagation();
+  if (attachMenu.classList.contains('hidden')) { attachMenu.classList.remove('hidden'); Back.push('attach', closeAttach); } else closeAttach();
+};
+document.addEventListener('click', (e) => { if (!attachMenu.contains(e.target)) closeAttach(); });
 attachMenu.querySelectorAll('[data-attach]').forEach((b) => {
   b.onclick = () => {
-    attachMenu.classList.add('hidden');
+    closeAttach();
     ({ document: () => $('file-input').click(), gallery: () => $('gallery-input').click(), contact: pickContact, location: shareLocation })[b.dataset.attach]();
   };
 });
@@ -598,13 +610,13 @@ async function pickContact() {
     } catch {}
   }
   $('contact-form').reset();
-  $('contact-modal').classList.remove('hidden');
+  showModal('contact-modal');
   $('contact-name').focus();
 }
-$('contact-cancel').onclick = () => $('contact-modal').classList.add('hidden');
+$('contact-cancel').onclick = () => hideModal('contact-modal');
 $('contact-form').onsubmit = (e) => {
   e.preventDefault();
-  $('contact-modal').classList.add('hidden');
+  hideModal('contact-modal');
   sendMessage({ type: 'contact', contact: { name: $('contact-name').value, phones: [$('contact-phone').value] } });
 };
 
@@ -618,15 +630,15 @@ function shareLocation() {
     $('location-preview').innerHTML = mapBox(pendingLocation.lat, pendingLocation.lng).replace(/^<span class="map-box">|<\/span>$/g, '');
     $('location-acc').textContent = `Precisión aproximada: ${pendingLocation.accuracy} m`;
     $('toast').classList.add('hidden');
-    $('location-modal').classList.remove('hidden');
+    showModal('location-modal');
   }, (err) => {
     $('toast').classList.add('hidden');
     alert(err.code === 1 ? 'Permite el acceso a la ubicación para poder compartirla.' : 'No se pudo obtener tu ubicación. Intenta de nuevo.');
   }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 });
 }
-$('location-cancel').onclick = () => $('location-modal').classList.add('hidden');
+$('location-cancel').onclick = () => hideModal('location-modal');
 $('location-send').onclick = () => {
-  $('location-modal').classList.add('hidden');
+  hideModal('location-modal');
   if (pendingLocation) sendMessage({ type: 'location', location: pendingLocation });
 };
 
@@ -1296,10 +1308,12 @@ function onUserUpdated(u) {
 function openSettings() {
   renderSettings(true);
   $('settings').classList.remove('hidden');
+  Back.push('settings', closeSettings);
 }
 $('btn-settings').onclick = openSettings;
 $('me-btn').onclick = openSettings;
-$('settings-back').onclick = () => $('settings').classList.add('hidden');
+function closeSettings() { $('settings').classList.add('hidden'); Back.drop('settings'); }
+$('settings-back').onclick = closeSettings;
 
 function renderSettings(fillForm) {
   setAvatar($('settings-avatar'), S.me.displayName, S.me.id);
@@ -1429,10 +1443,143 @@ $('chat-info-btn').onclick = () => {
       ul.appendChild(li);
     }
   }
-  $('info-modal').classList.remove('hidden');
+  showModal('info-modal');
 };
-$('info-close').onclick = () => $('info-modal').classList.add('hidden');
-$('info-modal').onclick = (e) => { if (e.target === $('info-modal')) $('info-modal').classList.add('hidden'); };
+$('info-close').onclick = () => hideModal('info-modal');
+$('info-modal').onclick = (e) => { if (e.target === $('info-modal')) hideModal('info-modal'); };
+
+
+// ======================= Botón "atrás" =======================
+// Cada cosa que se abre (chat, ajustes, foto, ventana) se apila. El botón atrás de Android
+// (o del navegador) cierra la de arriba; en la lista de chats, Android manda la app al fondo.
+const Back = {
+  stack: [], ignore: 0, fromHistory: false,
+  push(name, close) {
+    if (this.stack.some((l) => l.name === name)) return;
+    this.stack.push({ name, close });
+    if (!Native) history.pushState({ chirpo: name }, '');
+  },
+  drop(name) {
+    const i = this.stack.findIndex((l) => l.name === name);
+    if (i < 0) return;
+    this.stack.splice(i, 1);
+    if (!Native && !this.fromHistory) { this.ignore++; history.back(); }
+  },
+  back() {
+    const top = this.stack[this.stack.length - 1];
+    if (!top) return false;
+    top.close();
+    return true;
+  },
+};
+window.addEventListener('popstate', () => {
+  if (Back.ignore > 0) { Back.ignore--; return; }
+  Back.fromHistory = true;
+  try { Back.back(); } finally { Back.fromHistory = false; }
+});
+// Android (MainActivity) llama a esto al presionar atrás; si devuelve false, la app se va al fondo
+window.chirpoBack = () => Back.back();
+
+function showModal(id) { $(id).classList.remove('hidden'); Back.push(id, () => hideModal(id)); }
+function hideModal(id) { $(id).classList.add('hidden'); Back.drop(id); }
+
+// ======================= Visor de fotos con zoom =======================
+// Pellizcar o rueda del ratón para acercar, arrastrar para moverse, doble toque para acercar/alejar,
+// deslizar hacia abajo para cerrar.
+const Viewer = {
+  s: 1, tx: 0, ty: 0, pts: new Map(), lastD: 0, lastM: null, moved: false, lastTap: 0, startY: 0, dragY: 0,
+  el: $('viewer'), stage: $('viewer-stage'), img: $('viewer-img'),
+
+  open(src, info) {
+    this.img.src = src;
+    $('viewer-info').textContent = info || '';
+    $('viewer-download').href = src;
+    this.el.classList.remove('hidden');
+    this.reset();
+    Back.push('viewer', () => this.close());
+  },
+  close() {
+    this.el.classList.add('hidden');
+    this.img.removeAttribute('src');
+    Back.drop('viewer');
+  },
+  reset() { this.s = 1; this.tx = 0; this.ty = 0; this.dragY = 0; this.apply(); },
+  apply() {
+    this.img.style.transform = `translate(${this.tx}px, ${this.ty + this.dragY}px) scale(${this.s})`;
+    this.el.style.background = this.dragY ? `rgba(0,0,0,${Math.max(0.3, 1 - Math.abs(this.dragY) / 400)})` : '';
+    this.el.classList.toggle('zoomed', this.s > 1.01);
+  },
+  base() {
+    const r = this.img.getBoundingClientRect();
+    return { left: r.left - this.tx, top: r.top - this.ty - this.dragY, width: r.width / this.s, height: r.height / this.s };
+  },
+  clamp() {
+    const b = this.base(), st = this.stage.getBoundingClientRect();
+    const w = b.width * this.s, h = b.height * this.s;
+    this.tx = w <= st.width ? st.left + (st.width - w) / 2 - b.left : Math.min(st.left - b.left, Math.max(st.right - b.left - w, this.tx));
+    this.ty = h <= st.height ? st.top + (st.height - h) / 2 - b.top : Math.min(st.top - b.top, Math.max(st.bottom - b.top - h, this.ty));
+  },
+  zoomAt(x, y, ns) {
+    ns = Math.min(5, Math.max(1, ns));
+    const b = this.base();
+    const lx = (x - b.left - this.tx) / this.s, ly = (y - b.top - this.ty) / this.s;
+    this.s = ns;
+    this.tx = x - b.left - lx * ns;
+    this.ty = y - b.top - ly * ns;
+    this.clamp();
+    this.apply();
+  },
+  bind() {
+    const st = this.stage;
+    const mid = () => { const [a, b] = [...this.pts.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+    const dist = () => { const [a, b] = [...this.pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+    st.addEventListener('pointerdown', (e) => {
+      st.setPointerCapture?.(e.pointerId);
+      this.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      this.moved = false;
+      if (this.pts.size === 1) this.startY = e.clientY;
+      if (this.pts.size === 2) { this.lastD = dist(); this.lastM = mid(); this.dragY = 0; }
+    });
+    st.addEventListener('pointermove', (e) => {
+      const prev = this.pts.get(e.pointerId);
+      if (!prev) return;
+      const cur = { x: e.clientX, y: e.clientY };
+      if (Math.hypot(cur.x - prev.x, cur.y - prev.y) > 2) this.moved = true;
+      this.pts.set(e.pointerId, cur);
+      if (this.pts.size === 2) {
+        const d = dist(), m = mid();
+        this.zoomAt(m.x, m.y, this.s * (d / (this.lastD || d)));
+        this.tx += m.x - this.lastM.x; this.ty += m.y - this.lastM.y;
+        this.clamp(); this.apply();
+        this.lastD = d; this.lastM = m;
+      } else if (this.pts.size === 1) {
+        if (this.s > 1.01) { this.tx += cur.x - prev.x; this.ty += cur.y - prev.y; this.clamp(); this.apply(); }
+        else { this.dragY = cur.y - this.startY; this.apply(); } // sin zoom: deslizar para cerrar
+      }
+    });
+    const up = (e) => {
+      if (!this.pts.has(e.pointerId)) return;
+      this.pts.delete(e.pointerId);
+      if (this.pts.size === 1) { this.lastD = 0; return; }
+      if (this.pts.size > 0) return;
+      if (Math.abs(this.dragY) > 120) return this.close();
+      if (this.dragY) { this.dragY = 0; this.apply(); }
+      if (!this.moved) {
+        const now = Date.now();
+        if (now - this.lastTap < 300) { // doble toque
+          this.lastTap = 0;
+          if (this.s > 1.01) { this.s = 1; this.clamp(); this.apply(); } else this.zoomAt(e.clientX, e.clientY, 2.5);
+        } else this.lastTap = now;
+      }
+    };
+    for (const ev of ['pointerup', 'pointercancel']) st.addEventListener(ev, up);
+    st.addEventListener('wheel', (e) => { e.preventDefault(); this.zoomAt(e.clientX, e.clientY, this.s * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+    $('viewer-close').onclick = () => this.close();
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !this.el.classList.contains('hidden')) this.close(); });
+    window.addEventListener('resize', () => { if (!this.el.classList.contains('hidden')) { this.clamp(); this.apply(); } });
+  },
+};
+Viewer.bind();
 
 // ======================= Inicio =======================
 S.token ? start() : showAuth();
