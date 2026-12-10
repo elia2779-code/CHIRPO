@@ -45,6 +45,9 @@ export function setupSocket(io) {
   function preview(m) {
     switch (m.type) {
       case 'image': return 'Foto' + (m.body ? ': ' + m.body : '');
+      case 'video': return 'Video' + (m.body ? ': ' + m.body : '');
+      case 'contact': try { return 'Contacto: ' + JSON.parse(m.body).name; } catch { return 'Contacto'; }
+      case 'location': return 'Ubicación';
       case 'audio': return 'Nota de voz';
       case 'file': return 'Archivo: ' + (m.fileName || '');
       default: return m.body || '';
@@ -121,17 +124,32 @@ export function setupSocket(io) {
       try {
         const chatId = Number(data?.chatId);
         const type = data?.type;
-        if (!['text', 'image', 'audio', 'file'].includes(type)) return reply({ error: 'Tipo inválido' });
+        if (!['text', 'image', 'video', 'audio', 'file', 'contact', 'location'].includes(type)) return reply({ error: 'Tipo inválido' });
         if (!(await isMember(chatId, me))) return reply({ error: 'No eres miembro' });
-        const body = data.body ? String(data.body).slice(0, MAX_TEXT) : null;
+        let body = data.body ? String(data.body).slice(0, MAX_TEXT) : null;
         if (type === 'text' && !body?.trim()) return reply({ error: 'Mensaje vacío' });
+        // Contacto y ubicación viajan como JSON validado en el texto del mensaje
+        if (type === 'contact') {
+          const c = data.contact || {};
+          const name = String(c.name || '').trim().slice(0, 100);
+          const phones = (Array.isArray(c.phones) ? c.phones : [c.phone]).map((p) => String(p || '').replace(/[^\d+#*() -]/g, '').trim().slice(0, 30)).filter(Boolean).slice(0, 5);
+          if (!name && !phones.length) return reply({ error: 'Contacto vacío' });
+          body = JSON.stringify({ name: name || phones[0], phones });
+        }
+        if (type === 'location') {
+          const lat = Number(data.location?.lat), lng = Number(data.location?.lng);
+          if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return reply({ error: 'Ubicación inválida' });
+          const acc = Math.min(Math.round(Number(data.location?.accuracy) || 0), 100000);
+          body = JSON.stringify({ lat: +lat.toFixed(6), lng: +lng.toFixed(6), accuracy: acc });
+        }
         const fileUrl = data.fileUrl ? String(data.fileUrl) : null;
-        if (type !== 'text' && !/^\/uploads\/[\w-]+(\.[a-z0-9]+)?$/.test(fileUrl || '')) return reply({ error: 'Archivo inválido' });
+        const needsFile = ['image', 'video', 'audio', 'file'].includes(type);
+        if (needsFile && !/^\/uploads\/[\w-]+(\.[a-z0-9]+)?$/.test(fileUrl || '')) return reply({ error: 'Archivo inválido' });
 
         const { rows } = await q(
           `INSERT INTO messages (chat_id, sender_id, type, body, file_url, file_name, file_size, mime, duration_ms)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-          [chatId, me, type, body, fileUrl,
+          [chatId, me, type, body, needsFile ? fileUrl : null,
            data.fileName ? String(data.fileName).slice(0, 200) : null,
            Number(data.fileSize) || null,
            data.mime ? String(data.mime).slice(0, 100) : null,

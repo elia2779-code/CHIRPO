@@ -1,6 +1,12 @@
 package com.chatapp.walkie;
 
 import android.Manifest;
+import android.app.Activity;
+import android.database.Cursor;
+import android.provider.ContactsContract;
+import androidx.activity.result.ActivityResult;
+import com.getcapacitor.JSArray;
+import com.getcapacitor.annotation.ActivityCallback;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
@@ -236,6 +242,40 @@ public class ChirpoPlugin extends Plugin {
             c.startActivity(i);
         }
         call.resolve();
+    }
+
+    // ---------- Compartir un contacto del teléfono ----------
+    // Abre la lista de contactos de Android; no hace falta permiso porque la persona elige uno.
+
+    @PluginMethod
+    public void pickContact(PluginCall call) {
+        Intent i = new Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
+        startActivityForResult(call, i, "contactPicked");
+    }
+
+    @ActivityCallback
+    private void contactPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.reject("cancelado");
+            return;
+        }
+        String[] cols = { ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER };
+        try (Cursor c = getContext().getContentResolver().query(result.getData().getData(), cols, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                JSObject o = new JSObject();
+                o.put("name", c.getString(0));
+                JSArray phones = new JSArray();
+                phones.put(c.getString(1));
+                o.put("phones", phones);
+                call.resolve(o);
+                return;
+            }
+        } catch (Exception e) {
+            call.reject("No se pudo leer el contacto");
+            return;
+        }
+        call.reject("No se pudo leer el contacto");
     }
 
     // ---------- Actualizaciones de la APK ----------

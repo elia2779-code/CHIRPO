@@ -53,3 +53,10 @@ CREATE TABLE IF NOT EXISTS push_tokens (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS push_tokens_user_idx ON push_tokens(user_id);
+
+-- Tipos de mensaje nuevos: video, contacto y ubicación
+DO $$ BEGIN
+  ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_type_check;
+  ALTER TABLE messages ADD CONSTRAINT messages_type_check
+    CHECK (type IN ('text','image','video','audio','file','call','contact','location'));
+END $$;

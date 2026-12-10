@@ -51,6 +51,25 @@ function rememberUsers(list) {
   for (const u of list || []) if (u?.id) S.users.set(u.id, { ...(S.users.get(u.id) || {}), ...u });
 }
 const isVisible = () => !document.hidden && S.nativeVisible;
+const parseJson = (t) => { try { return JSON.parse(t); } catch { return null; } };
+
+// Mapita con teselas de OpenStreetMap centrado en el punto (sin claves ni servicios de pago)
+function mapBox(lat, lng, zoom = 16) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return '';
+  const n = 2 ** zoom;
+  const px = ((lng + 180) / 360) * n * 256;
+  const rad = (lat * Math.PI) / 180;
+  const py = ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * n * 256;
+  const W = 260, H = 160, left = px - W / 2, top = py - H / 2;
+  let tiles = '';
+  for (let tx = Math.floor(left / 256); tx <= Math.floor((left + W) / 256); tx++) {
+    for (let ty = Math.floor(top / 256); ty <= Math.floor((top + H) / 256); ty++) {
+      const x = ((tx % n) + n) % n;
+      tiles += `<img class="tile" alt="" loading="lazy" src="https://tile.openstreetmap.org/${zoom}/${x}/${ty}.png" style="left:${Math.round(tx * 256 - left)}px;top:${Math.round(ty * 256 - top)}px">`;
+    }
+  }
+  return `<span class="map-box">${tiles}<span class="pin"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 2a7 7 0 0 0-7 7c0 5.3 7 13 7 13s7-7.7 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z"/></svg></span><span class="attr">© OpenStreetMap</span></span>`;
+}
 
 async function api(path, opts = {}) {
   const headers = { ...(opts.headers || {}) };
@@ -148,6 +167,9 @@ function previewText(m) {
     case 'image': return who + 'Foto';
     case 'audio': return who + `Nota de voz (${fmtDur(m.durationMs)})`;
     case 'file': return who + (m.fileName || 'Archivo');
+    case 'video': return who + 'Video';
+    case 'contact': return who + 'Contacto: ' + (parseJson(m.body)?.name || '');
+    case 'location': return who + 'Ubicación';
     case 'call': return `Llamada de ${m.body}${m.durationMs ? ' · ' + fmtDur(m.durationMs) : ' perdida'}`;
     default: return who + m.body;
   }
@@ -317,6 +339,22 @@ function messageHtml(chat, m, prev) {
       content = `<a class="file" href="${esc(m.fileUrl)}" download="${esc(m.fileName)}" target="_blank">
         <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm-1 7V3.5L18.5 9z"/></svg>
         <span>${esc(m.fileName)}<small>${fmtSize(m.fileSize || 0)}</small></span></a>`; break;
+    case 'video':
+      content = `<video controls playsinline preload="metadata" src="${esc(m.fileUrl)}"></video>${m.body ? `<div class="text">${linkify(m.body)}</div>` : ''}`; break;
+    case 'contact': {
+      const c = parseJson(m.body) || {};
+      const phone = (c.phones || [])[0] || '';
+      content = `<div class="contact-card">
+        <div class="top"><span class="avatar" style="background:${colorFor((c.name || '').length + 3)}">${esc(initials(c.name))}</span>
+          <span><b>${esc(c.name || 'Contacto')}</b>${(c.phones || []).map((p) => `<small>${esc(p)}</small>`).join('')}</span></div>
+        ${phone ? `<div class="acts"><a href="tel:${esc(phone.replace(/[^\d+]/g, ''))}">Llamar</a><button type="button" data-copy="${esc(phone)}">Copiar número</button></div>` : ''}
+      </div>`; break;
+    }
+    case 'location': {
+      const l = parseJson(m.body) || {};
+      content = `<a class="loc-link" href="https://www.google.com/maps/search/?api=1&query=${l.lat},${l.lng}" target="_blank" rel="noopener">
+        ${mapBox(l.lat, l.lng)}<small>Ver en el mapa${l.accuracy ? ` · ±${l.accuracy} m` : ''}</small></a>`; break;
+    }
     case 'call': {
       const missed = !m.durationMs;
       content = `<div class="text">${m.body === 'video' ? 'Videollamada' : 'Llamada de voz'}${missed ? ' perdida' : ' · ' + fmtDur(m.durationMs)}</div>`; break;
@@ -343,6 +381,12 @@ function renderMessages(scrollToEnd = false) {
   box.querySelectorAll('img.photo').forEach((img) => {
     img.onclick = () => { $('viewer-img').src = img.src; $('viewer').classList.remove('hidden'); };
     img.onload = () => { if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight; };
+  });
+  box.querySelectorAll('[data-copy]').forEach((b) => {
+    b.onclick = async (e) => {
+      e.preventDefault();
+      try { await navigator.clipboard.writeText(b.dataset.copy); toastInfo('Número copiado'); } catch { prompt('Copia el número:', b.dataset.copy); }
+    };
   });
   const more = $('load-more');
   if (more) more.onclick = loadOlder;
@@ -439,7 +483,7 @@ function notify(chat, m) {
     return;
   }
   if (!('Notification' in window) || Notification.permission !== 'granted' || !document.hidden) return;
-  const n = new Notification(chatTitle(chat), { body: (chat.isGroup ? m.senderName + ': ' : '') + previewText(m), tag: 'chat-' + chat.id, icon: '/icon.svg' });
+  const n = new Notification(chatTitle(chat), { body: (chat.isGroup ? m.senderName + ': ' : '') + previewText(m), tag: 'chat-' + chat.id, icon: '/icon-192.png' });
   n.onclick = () => { window.focus(); openChat(chat.id); n.close(); };
 }
 
@@ -448,6 +492,8 @@ let tempId = 0;
 function sendMessage(payload) {
   const chatId = S.current;
   const local = { ...payload, id: `tmp${++tempId}`, chatId, senderId: S.me.id, senderName: S.me.displayName, createdAt: new Date().toISOString(), pending: true };
+  if (payload.contact) local.body = JSON.stringify({ name: payload.contact.name || (payload.contact.phones || [])[0], phones: payload.contact.phones || [] });
+  if (payload.location) local.body = JSON.stringify(payload.location);
   const list = S.messages.get(chatId);
   list.push(local);
   renderMessages(true);
@@ -503,61 +549,163 @@ async function uploadFile(blob, name) {
   return data;
 }
 
-$('btn-attach').onclick = () => $('file-input').click();
-$('file-input').onchange = async () => {
+// ======================= Adjuntar (menú del clip) =======================
+const attachMenu = $('attach-menu');
+$('btn-attach').onclick = (e) => { e.stopPropagation(); attachMenu.classList.toggle('hidden'); };
+document.addEventListener('click', (e) => { if (!attachMenu.contains(e.target)) attachMenu.classList.add('hidden'); });
+attachMenu.querySelectorAll('[data-attach]').forEach((b) => {
+  b.onclick = () => {
+    attachMenu.classList.add('hidden');
+    ({ document: () => $('file-input').click(), gallery: () => $('gallery-input').click(), contact: pickContact, location: shareLocation })[b.dataset.attach]();
+  };
+});
+
+async function sendFile(file, type) {
+  try {
+    toastInfo(`Enviando ${file.name || 'archivo'}…`);
+    const up = await uploadFile(file, file.name);
+    sendMessage({ type, fileUrl: up.url, fileName: up.name, fileSize: up.size, mime: up.mime });
+  } catch (err) { alert(err.message); }
+}
+
+// Documento: se envía como archivo (aunque sea una foto, como en WhatsApp)
+$('file-input').onchange = () => {
   const file = $('file-input').files[0];
   $('file-input').value = '';
-  if (!file) return;
-  try {
-    const up = await uploadFile(file, file.name);
-    const isImage = file.type.startsWith('image/');
-    sendMessage({ type: isImage ? 'image' : 'file', fileUrl: up.url, fileName: up.name, fileSize: up.size, mime: up.mime });
-  } catch (err) { alert(err.message); }
+  if (file) sendFile(file, 'file');
 };
 
-// ======================= Notas de voz =======================
-const Rec = { recorder: null, chunks: [], start: 0, timer: null, stream: null };
-$('btn-mic').onclick = async () => {
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return alert('Tu navegador no permite grabar audio (se necesita HTTPS).');
-  try {
-    Rec.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  } catch { return alert('No se pudo usar el micrófono. Revisa los permisos.'); }
-  const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
-  Rec.recorder = new MediaRecorder(Rec.stream, type ? { mimeType: type } : undefined);
-  Rec.chunks = [];
-  Rec.recorder.ondataavailable = (e) => e.data.size && Rec.chunks.push(e.data);
-  Rec.recorder.start(250);
-  Rec.start = Date.now();
-  $('rec-time').textContent = '0:00';
-  Rec.timer = setInterval(() => ($('rec-time').textContent = fmtDur(Date.now() - Rec.start)), 500);
-  $('compose-row').classList.add('hidden');
-  $('recorder').classList.remove('hidden');
+// Galería: fotos y videos (puedes elegir varios)
+$('gallery-input').onchange = async () => {
+  const files = [...$('gallery-input').files];
+  $('gallery-input').value = '';
+  for (const f of files) await sendFile(f, f.type.startsWith('video/') ? 'video' : f.type.startsWith('image/') ? 'image' : 'file');
 };
-function stopRecording() {
-  return new Promise((resolve) => {
-    clearInterval(Rec.timer);
-    $('recorder').classList.add('hidden');
-    $('compose-row').classList.remove('hidden');
-    if (!Rec.recorder) return resolve(null);
-    Rec.recorder.onstop = () => {
-      Rec.stream.getTracks().forEach((t) => t.stop());
-      resolve(new Blob(Rec.chunks, { type: Rec.recorder.mimeType || 'audio/webm' }));
-      Rec.recorder = null;
-    };
+
+// Contacto: en la APK abre los contactos del teléfono; en el navegador, el selector si existe o un formulario
+async function pickContact() {
+  if (Native) {
+    try {
+      const c = await Native.call('pickContact');
+      if (c?.name || c?.phones?.length) return sendMessage({ type: 'contact', contact: c, body: '' });
+    } catch (e) { if (!/cancel/i.test(e?.message || '')) toastInfo('No se pudo abrir los contactos'); return; }
+  }
+  if (navigator.contacts?.select) {
+    try {
+      const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
+      if (c) return sendMessage({ type: 'contact', contact: { name: c.name?.[0] || '', phones: c.tel || [] } });
+      return;
+    } catch {}
+  }
+  $('contact-form').reset();
+  $('contact-modal').classList.remove('hidden');
+  $('contact-name').focus();
+}
+$('contact-cancel').onclick = () => $('contact-modal').classList.add('hidden');
+$('contact-form').onsubmit = (e) => {
+  e.preventDefault();
+  $('contact-modal').classList.add('hidden');
+  sendMessage({ type: 'contact', contact: { name: $('contact-name').value, phones: [$('contact-phone').value] } });
+};
+
+// Ubicación actual
+let pendingLocation = null;
+function shareLocation() {
+  if (!navigator.geolocation) return alert('Este dispositivo no permite compartir la ubicación.');
+  toastInfo('Buscando tu ubicación…');
+  navigator.geolocation.getCurrentPosition((pos) => {
+    pendingLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: Math.round(pos.coords.accuracy) };
+    $('location-preview').innerHTML = mapBox(pendingLocation.lat, pendingLocation.lng).replace(/^<span class="map-box">|<\/span>$/g, '');
+    $('location-acc').textContent = `Precisión aproximada: ${pendingLocation.accuracy} m`;
+    $('toast').classList.add('hidden');
+    $('location-modal').classList.remove('hidden');
+  }, (err) => {
+    $('toast').classList.add('hidden');
+    alert(err.code === 1 ? 'Permite el acceso a la ubicación para poder compartirla.' : 'No se pudo obtener tu ubicación. Intenta de nuevo.');
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 });
+}
+$('location-cancel').onclick = () => $('location-modal').classList.add('hidden');
+$('location-send').onclick = () => {
+  $('location-modal').classList.add('hidden');
+  if (pendingLocation) sendMessage({ type: 'location', location: pendingLocation });
+};
+
+// ======================= Notas de voz (mantener presionado) =======================
+// Mantén presionado el micrófono para grabar; suelta para enviar; desliza a la izquierda para cancelar.
+const Rec = { recorder: null, chunks: [], start: 0, timer: null, stream: null, pressing: false, recording: false, startX: 0, cancelled: false };
+const micBtn = $('btn-mic');
+const vibrate = (ms) => { try { navigator.vibrate?.(ms); } catch {} };
+
+micBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+micBtn.addEventListener('pointerdown', async (e) => {
+  e.preventDefault();
+  if (Rec.pressing) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return alert('Tu navegador no permite grabar audio (se necesita HTTPS).');
+  micBtn.setPointerCapture?.(e.pointerId);
+  Rec.pressing = true; Rec.cancelled = false; Rec.startX = e.clientX;
+  micBtn.classList.add('recording');
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch {
+    Rec.pressing = false; micBtn.classList.remove('recording');
+    return alert('No se pudo usar el micrófono. Revisa los permisos.');
+  }
+  // Si soltó mientras el teléfono pedía permiso, no grabar nada
+  if (!Rec.pressing) {
+    stream.getTracks().forEach((t) => t.stop());
+    return toastInfo('Listo. Ahora mantén presionado el micrófono para grabar.');
+  }
+  Rec.stream = stream;
+  const type = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported(t)) || '';
+  Rec.recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+  Rec.chunks = [];
+  Rec.recorder.ondataavailable = (ev) => ev.data.size && Rec.chunks.push(ev.data);
+  Rec.recorder.start(250);
+  Rec.recording = true;
+  Rec.start = Date.now();
+  vibrate(35);
+  $('rec-time').textContent = '0:00';
+  $('rec-hint').style.transform = '';
+  $('rec-info').classList.remove('hidden', 'cancel-near');
+  $('compose-row').classList.add('recording');
+  Rec.timer = setInterval(() => ($('rec-time').textContent = fmtDur(Date.now() - Rec.start)), 250);
+});
+micBtn.addEventListener('pointermove', (e) => {
+  if (!Rec.recording) return;
+  const dx = Math.max(0, Rec.startX - e.clientX);
+  $('rec-hint').style.transform = `translateX(${-Math.min(dx, 140)}px)`;
+  $('rec-hint').style.opacity = String(Math.max(0.3, 1 - dx / 160));
+  $('rec-info').classList.toggle('cancel-near', dx > 80);
+  if (dx > 120) finishRecording(false); // deslizó: cancelar
+});
+for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) micBtn.addEventListener(ev, () => finishRecording(true));
+
+async function finishRecording(send) {
+  if (!Rec.pressing) return;
+  Rec.pressing = false;
+  micBtn.classList.remove('recording');
+  if (!Rec.recording) return; // todavía no empezaba (pidiendo permiso)
+  Rec.recording = false;
+  clearInterval(Rec.timer);
+  $('rec-info').classList.add('hidden');
+  $('compose-row').classList.remove('recording');
+  const durationMs = Date.now() - Rec.start;
+  const blob = await new Promise((resolve) => {
+    Rec.recorder.onstop = () => resolve(new Blob(Rec.chunks, { type: Rec.recorder.mimeType || 'audio/webm' }));
     Rec.recorder.stop();
   });
-}
-$('rec-cancel').onclick = () => stopRecording();
-$('rec-send').onclick = async () => {
-  const durationMs = Date.now() - Rec.start;
-  const blob = await stopRecording();
-  if (!blob || durationMs < 700) return;
+  Rec.stream?.getTracks().forEach((t) => t.stop());
+  Rec.recorder = null; Rec.stream = null;
+  if (!send) { vibrate([20, 60, 20]); return toastInfo('Nota de voz cancelada'); }
+  if (durationMs < 800) return toastInfo('Mantén presionado el micrófono para grabar');
+  vibrate(20);
   const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
   try {
     const up = await uploadFile(blob, `nota-de-voz.${ext}`);
     sendMessage({ type: 'audio', fileUrl: up.url, fileName: up.name, fileSize: up.size, mime: up.mime, durationMs });
   } catch (err) { alert(err.message); }
-};
+}
 
 // ======================= Llamadas (WebRTC 1 a 1) =======================
 const Call = {
@@ -659,7 +807,7 @@ const Call = {
     }
     this.playRing();
     if (document.hidden && 'Notification' in window && Notification.permission === 'granted')
-      new Notification(d.fromName, { body: $('incoming-kind').textContent, tag: 'call', icon: '/icon.svg' });
+      new Notification(d.fromName, { body: $('incoming-kind').textContent, tag: 'call', icon: '/icon-192.png' });
   },
 
   async accept() {
@@ -1123,6 +1271,10 @@ function toast(text, btnText, onClick) {
   $('toast').classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $('toast').classList.add('hidden'), 6000);
+}
+
+function toastInfo(text) {
+  toast(text, 'OK');
 }
 
 // ======================= Perfil y ajustes =======================

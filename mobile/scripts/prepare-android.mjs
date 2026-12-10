@@ -1,12 +1,11 @@
 // Ajusta el proyecto Android que genera Capacitor (npx cap add android):
 //  - código nativo de CHIRPO (carpeta native/): walkie en segundo plano, notificaciones y llamadas
 //  - permisos, servicios y Firebase
-//  - colores, íconos y pantalla de inicio naranjas (generados desde SVG)
+//  - colores, logo, íconos y pantalla de inicio (carpeta branding/)
 // Uso: node scripts/prepare-android.mjs
 import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
-import sharp from 'sharp';
 
 const main = 'android/app/src/main';
 if (!fs.existsSync(main)) {
@@ -18,8 +17,6 @@ if (!fs.existsSync(main)) {
 const javaDir = `${main}/java/com/chatapp/walkie`;
 fs.mkdirSync(javaDir, { recursive: true });
 for (const f of fs.readdirSync('native/java')) fs.copyFileSync(`native/java/${f}`, path.join(javaDir, f));
-fs.mkdirSync(`${main}/res/drawable`, { recursive: true });
-for (const f of fs.readdirSync('native/res/drawable')) fs.copyFileSync(`native/res/drawable/${f}`, `${main}/res/drawable/${f}`);
 
 // 2) Permisos y componentes en el AndroidManifest
 const manifestPath = `${main}/AndroidManifest.xml`;
@@ -43,6 +40,10 @@ if (!manifest.includes('RECORD_AUDIO')) {
     <!-- Actualizarse sola y pedir que no la duerma el ahorro de batería -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Compartir ubicación en el chat -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />`
   );
@@ -136,20 +137,14 @@ fs.writeFileSync(`${main}/res/values/colors.xml`, `<?xml version="1.0" encoding=
 </resources>
 `);
 
-// 6) Íconos y pantalla de inicio
-const ORANGE = '#f97316';
-const BUBBLE = '<path fill="#fff" d="M256 112c-82 0-148 60-148 134 0 30 11 58 30 80l-16 64 68-26c20 10 42 16 66 16 82 0 148-60 148-134s-66-134-148-134zm-70 156a22 22 0 1 1 0-44 22 22 0 0 1 0 44zm70 0a22 22 0 1 1 0-44 22 22 0 0 1 0 44zm70 0a22 22 0 1 1 0-44 22 22 0 0 1 0 44z"/>';
-const svg = (size, bg, scale) => {
-  const off = 256 * (1 - scale);
-  return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}">${bg ? `<rect width="512" height="512" fill="${ORANGE}"/>` : ''}<g transform="translate(${off} ${off}) scale(${scale})">${scale ? BUBBLE : ''}</g></svg>`);
-};
+// 6) Logo: íconos, ícono de notificaciones y pantalla de inicio (desde la carpeta branding/)
 fs.mkdirSync('assets', { recursive: true });
-await sharp(svg(1024, true, 1)).png().toFile('assets/icon-only.png');
-await sharp(svg(1024, false, 0.62)).png().toFile('assets/icon-foreground.png');
-await sharp(svg(1024, true, 0)).png().toFile('assets/icon-background.png');
-for (const name of ['splash.png', 'splash-dark.png']) {
-  await sharp(svg(2732, true, 0.26)).png().toFile(`assets/${name}`);
+for (const f of ['icon-only.png', 'icon-foreground.png', 'icon-background.png', 'splash.png']) fs.copyFileSync(`branding/${f}`, `assets/${f}`);
+fs.copyFileSync('branding/splash.png', 'assets/splash-dark.png');
+for (const d of fs.readdirSync('branding/notif')) {
+  fs.mkdirSync(`${main}/res/${d}`, { recursive: true });
+  fs.copyFileSync(`branding/notif/${d}/ic_stat_chirpo.png`, `${main}/res/${d}/ic_stat_chirpo.png`);
 }
-execSync(`npx capacitor-assets generate --android --iconBackgroundColor "${ORANGE}" --splashBackgroundColor "${ORANGE}"`, { stdio: 'inherit' });
+execSync('npx capacitor-assets generate --android --iconBackgroundColor "#ff5a00" --splashBackgroundColor "#ff5a00"', { stdio: 'inherit' });
 
 console.log('Proyecto Android listo');
