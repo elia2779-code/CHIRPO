@@ -174,6 +174,20 @@ export function setupSocket(io) {
       if (await isMember(Number(chatId), me)) await updateReceipt(Number(chatId), me, Number(messageId), true);
     });
 
+    // Nota de voz reproducida por alguien que no la envió
+    socket.on('message:played', async ({ messageId } = {}) => {
+      const id = Number(messageId);
+      if (!Number.isSafeInteger(id)) return;
+      const { rows } = await q(
+        `SELECT m.chat_id FROM messages m JOIN chat_members cm ON cm.chat_id = m.chat_id AND cm.user_id = $2
+         WHERE m.id = $1 AND m.type = 'audio' AND m.sender_id IS DISTINCT FROM $2`,
+        [id, me]
+      );
+      if (!rows[0]) return;
+      const { rowCount } = await q('INSERT INTO message_plays (message_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [id, me]);
+      if (rowCount) await toChat(rows[0].chat_id, 'message:played', { chatId: rows[0].chat_id, messageId: id, userId: me });
+    });
+
     socket.on('typing', async ({ chatId, isTyping } = {}) => {
       if (await isMember(Number(chatId), me))
         await toChat(Number(chatId), 'typing', { chatId: Number(chatId), userId: me, name: socket.user.name, isTyping: !!isTyping }, me);

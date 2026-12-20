@@ -150,6 +150,7 @@ function connectSocket() {
   sk.on('chat:new', (chat) => { S.chats.set(chat.id, chat); rememberUsers(chat.members); renderChatList(); });
   sk.on('user:updated', onUserUpdated);
   sk.on('receipt', onReceipt);
+  sk.on('message:played', onPlayed);
   sk.on('typing', onTyping);
   sk.on('presence', ({ userId, online, lastSeen }) => {
     online ? S.online.add(userId) : S.online.delete(userId);
@@ -319,13 +320,22 @@ function renderHeader() {
   W.render();
 }
 
-// Palomitas: ✓ enviado, ✓✓ entregado, ✓✓ azul leído
+// Palomitas: ✓ enviado, ✓✓ entregado, ✓✓ naranja leído
 function ticksFor(chat, m) {
   if (m.pending) return '<span class="ticks">&#128339;</span>';
   const others = chat.members.filter((x) => x.id !== S.me.id);
   if (others.length && others.every((x) => x.lastRead >= m.id)) return '<span class="ticks read">✓✓</span>';
   if (others.length && others.every((x) => x.lastDelivered >= m.id)) return '<span class="ticks">✓✓</span>';
   return '<span class="ticks">✓</span>';
+}
+
+// Nota de voz en naranja: en las mías, cuando todos la escucharon; en las demás, cuando la escuché yo
+function isPlayed(chat, m) {
+  if (m.type !== 'audio') return false;
+  const by = m.playedBy || [];
+  if (m.senderId !== S.me.id) return by.includes(S.me.id);
+  const others = chat.members.filter((x) => x.id !== S.me.id);
+  return others.length > 0 && others.every((x) => by.includes(x.id));
 }
 
 function messageHtml(chat, m, prev) {
@@ -367,7 +377,7 @@ function messageHtml(chat, m, prev) {
     default:
       content = `<div class="text">${linkify(m.body)}</div>`;
   }
-  return `<div class="msg ${mine ? 'mine' : ''} ${first ? 'first' : ''} type-${m.type} ${m.pending ? 'pending' : ''}" data-id="${m.id}">${sender}${content}${meta}</div>`;
+  return `<div class="msg ${mine ? 'mine' : ''} ${first ? 'first' : ''} type-${m.type} ${m.pending ? 'pending' : ''} ${isPlayed(chat, m) ? 'played' : ''}" data-id="${m.id}">${sender}${content}${meta}</div>`;
 }
 
 function renderMessages(scrollToEnd = false) {
@@ -460,6 +470,41 @@ function onReceipt({ chatId, userId, lastDelivered, lastRead }) {
     }
   }
 }
+
+function onPlayed({ chatId, messageId, userId }) {
+  const chat = S.chats.get(chatId);
+  const m = (S.messages.get(chatId) || []).find((x) => x.id === messageId);
+  if (!chat || !m) return;
+  m.playedBy = [...new Set([...(m.playedBy || []), userId])];
+  // Cambia solo el color: redibujar cortaría el audio que esté sonando
+  if (S.current === chatId) $('messages').querySelector(`.msg[data-id="${messageId}"]`)?.classList.toggle('played', isPlayed(chat, m));
+}
+// "play" no sube por el DOM: se escucha en la fase de captura
+$('messages').addEventListener('play', (e) => {
+  if (e.target.tagName !== 'AUDIO') return;
+  const id = Number(e.target.closest('.msg')?.dataset.id);
+  const m = (S.messages.get(S.current) || []).find((x) => x.id === id);
+  if (m && m.senderId !== S.me.id && !(m.playedBy || []).includes(S.me.id)) S.socket?.emit('message:played', { messageId: id });
+}, true);
+
+// Teclado del teléfono: la app ocupa solo la parte visible, para que siempre se vea lo que se escribe
+(() => {
+  const box = $('messages'), vv = window.visualViewport;
+  let atEnd = true;
+  const measure = () => { atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 120; };
+  box.addEventListener('scroll', measure, { passive: true });
+  // Si estaba al final del chat, sigue al final cuando el teclado aparece o se va
+  new ResizeObserver(() => { if (atEnd) box.scrollTop = box.scrollHeight; }).observe(box);
+  if (!vv) return;
+  const fit = () => {
+    if (vv.scale > 1.01) return; // con zoom no se toca
+    const covered = window.innerHeight - vv.height > 80;
+    document.documentElement.style.setProperty('--app-h', covered ? `${vv.height}px` : '100%');
+    if (covered) window.scrollTo(0, 0);
+  };
+  vv.addEventListener('resize', fit);
+  vv.addEventListener('scroll', fit);
+})();
 
 function typingText(chatId) {
   const map = S.typing.get(chatId);

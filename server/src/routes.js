@@ -217,7 +217,9 @@ export function apiRouter(io) {
     const before = req.query.before ? Number(req.query.before) : null;
     const limit = Math.min(Number(req.query.limit) || 50, 100);
     const { rows } = await q(
-      `SELECT m.*, u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id = m.sender_id
+      `SELECT m.*, u.display_name AS sender_name,
+         (SELECT json_agg(p.user_id) FROM message_plays p WHERE p.message_id = m.id) AS played_by
+       FROM messages m LEFT JOIN users u ON u.id = m.sender_id
        WHERE m.chat_id=$1 AND ($2::bigint IS NULL OR m.id < $2) ORDER BY m.id DESC LIMIT $3`,
       [chatId, before, limit]
     );

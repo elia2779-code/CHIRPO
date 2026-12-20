@@ -24,7 +24,7 @@ services:
     environment:
       DATABASE_URL: postgres://chat:${POSTGRES_PASSWORD}@db:5432/chat
       JWT_SECRET: ${JWT_SECRET:?Falta la variable JWT_SECRET}
-      TURN_HOST: ${DOMAIN:?Falta la variable DOMAIN}
+      TURN_HOST: ${TURN_HOST:?Falta la variable TURN_HOST}
       TURN_SECRET: ${TURN_SECRET}
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-25}
       # Opcional: JSON de la cuenta de servicio de Firebase para notificaciones con la app cerrada
@@ -46,6 +46,7 @@ services:
       - --listening-port=3478
       - --listening-ip=192.168.68.100
       - --relay-ip=192.168.68.100
+      - --external-ip=${EXTERNAL_IP:?Falta la variable EXTERNAL_IP}
       - --fingerprint
       - --use-auth-secret
       - --static-auth-secret=${TURN_SECRET:?Falta la variable TURN_SECRET}

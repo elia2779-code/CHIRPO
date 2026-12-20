@@ -39,6 +39,7 @@ export function mapMessage(r) {
     mime: r.mime,
     durationMs: r.duration_ms,
     createdAt: r.created_at,
+    playedBy: r.played_by ?? [],
   };
 }
 

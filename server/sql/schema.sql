@@ -60,3 +60,11 @@ DO $$ BEGIN
   ALTER TABLE messages ADD CONSTRAINT messages_type_check
     CHECK (type IN ('text','image','video','audio','file','call','contact','location'));
 END $$;
+
+-- Quién ya escuchó cada nota de voz
+CREATE TABLE IF NOT EXISTS message_plays (
+  message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  played_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (message_id, user_id)
+);
