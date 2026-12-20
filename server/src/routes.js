@@ -226,6 +226,33 @@ export function apiRouter(io) {
     res.json(rows.reverse().map(mapMessage));
   });
 
+  // Lo compartido en un chat, separado para la pantalla de información
+  const SHARED = {
+    media: "m.type IN ('image','video')",
+    links: "m.type = 'text' AND m.body ~* 'https?://[^[:space:]<]'",
+    docs: "m.type = 'file'",
+  };
+  r.get('/chats/:id/shared', async (req, res) => {
+    const chatId = Number(req.params.id);
+    if (!(await isMember(chatId, req.user.id))) return res.status(403).json({ error: 'No eres miembro' });
+    const kind = Object.hasOwn(SHARED, req.query.kind) ? req.query.kind : 'media';
+    const before = Number(req.query.before) || null;
+    const limit = Math.min(Math.max(Number(req.query.limit) || 60, 1), 100);
+    const [list, counts] = await Promise.all([
+      q(
+        `SELECT m.*, u.display_name AS sender_name FROM messages m LEFT JOIN users u ON u.id = m.sender_id
+         WHERE m.chat_id=$1 AND ${SHARED[kind]} AND ($2::bigint IS NULL OR m.id < $2) ORDER BY m.id DESC LIMIT $3`,
+        [chatId, before, limit]
+      ),
+      q(
+        `SELECT ${Object.entries(SHARED).map(([k, cond]) => `(count(*) FILTER (WHERE ${cond}))::int AS ${k}`).join(', ')}
+         FROM messages m WHERE m.chat_id=$1`,
+        [chatId]
+      ),
+    ]);
+    res.json({ items: list.rows.map(mapMessage), counts: counts.rows[0] });
+  });
+
   // ---------- Archivos (fotos, audios, documentos) ----------
   r.post('/upload', upload.single('file'), (req, res) => {
     if (!req.file) return res.status(400).json({ error: 'Falta el archivo' });

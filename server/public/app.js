@@ -277,7 +277,7 @@ $('group-form').onsubmit = async (e) => {
 
 // ======================= Conversación =======================
 async function openChat(id) {
-  if (S.current !== id) Voice.pause();
+  if (S.current !== id) { Voice.pause(); Info.close(); }
   S.current = id;
   Back.push('chat', closeChat);
   const chat = S.chats.get(id);
@@ -321,6 +321,7 @@ function renderHeader() {
   if (!typing && wk.length) status += (status ? ' · ' : '') + (chat.isGroup ? `walkie: ${wk.length} encendido${wk.length > 1 ? 's' : ''}` : 'walkie encendido');
   $('chat-status').textContent = status;
   W.render();
+  Info.head();
 }
 
 // Palomitas: ✓ enviado, ✓✓ entregado, ✓✓ naranja leído
@@ -727,6 +728,7 @@ function onMessage(m) {
   }
   if (S.current === m.chatId) renderMessages();
   renderChatList();
+  Info.onMessage(m);
 }
 
 function onReceipt({ chatId, userId, lastDelivered, lastRead }) {
@@ -1736,31 +1738,120 @@ function squareImage(file, size) {
 }
 
 // ======================= Información del contacto / grupo =======================
-$('chat-info-btn').onclick = () => {
-  const chat = S.chats.get(S.current);
-  if (!chat) return;
-  const other = otherMember(chat);
-  $('info-name').textContent = chatTitle(chat);
-  setAvatar($('info-avatar'), chatTitle(chat), chatAvatarId(chat));
-  $('info-username').textContent = chat.isGroup ? `Grupo · ${chat.members.length} miembros` : '@' + (other?.username || '');
-  $('info-about').textContent = chat.isGroup ? '' : (S.users.get(other?.id)?.about || other?.about || '');
-  const ul = $('info-members');
-  ul.classList.toggle('hidden', !chat.isGroup);
-  ul.innerHTML = '';
-  if (chat.isGroup) {
+const Info = {
+  chatId: null, kind: 'media', items: [], more: false, req: 0,
+  DOC: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm-1 7V3.5L18.5 9z"/></svg>',
+  LINK: '<svg viewBox="0 0 24 24"><path d="M3.9 12A3.1 3.1 0 0 1 7 8.9h4V7H7a5 5 0 0 0 0 10h4v-1.9H7A3.1 3.1 0 0 1 3.9 12zM8 13h8v-2H8zm9-6h-4v1.9h4a3.1 3.1 0 0 1 0 6.2h-4V17h4a5 5 0 0 0 0-10z"/></svg>',
+  PLAY: '<span class="play"><svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg></span>',
+
+  open() {
+    const chat = S.chats.get(S.current);
+    if (!chat) return;
+    Voice.pause();
+    this.chatId = chat.id;
+    $('info-title').textContent = chat.isGroup ? 'Info. del grupo' : 'Info. del contacto';
+    for (const id of ['info-voice', 'info-video']) $(id).classList.toggle('hidden', chat.isGroup);
+    $('info').querySelectorAll('.tabs i').forEach((i) => (i.textContent = ''));
+    $('info').classList.remove('hidden');
+    $('info').querySelector('.info-body').scrollTop = 0;
+    this.head();
+    this.load('media');
+    Back.push('info', () => this.close());
+  },
+  close() {
+    if (!this.chatId) return;
+    this.chatId = null; this.items = []; this.req++;
+    $('info').classList.add('hidden');
+    $('info-items').innerHTML = '';
+    Back.drop('info');
+  },
+  // Nombre, foto y estado; se repite cuando la otra persona se conecta o cambia su perfil
+  head() {
+    const chat = S.chats.get(this.chatId);
+    if (!chat) return;
+    const other = chat.isGroup ? null : otherMember(chat);
+    const about = chat.isGroup ? '' : S.users.get(other?.id)?.about || other?.about || '';
+    $('info-name').textContent = chatTitle(chat);
+    setAvatar($('info-avatar'), chatTitle(chat), chatAvatarId(chat));
+    $('info-username').textContent = chat.isGroup ? `Grupo · ${chat.members.length} miembros` : '@' + (other?.username || '');
+    $('info-status').textContent = chat.isGroup ? '' : $('chat-status').textContent;
+    $('info-about').textContent = about;
+    $('info-about-card').classList.toggle('hidden', !about);
+    const on = W.chatId === chat.id;
+    $('info-walkie').classList.toggle('on', on);
+    $('info-walkie').querySelector('span').textContent = on ? 'Apagar' : 'Walkie';
+    $('info-members-card').classList.toggle('hidden', !chat.isGroup);
+    const ul = $('info-members');
+    ul.innerHTML = '';
+    if (!chat.isGroup) return;
+    $('info-members-title').textContent = `${chat.members.length} miembros`;
     for (const m of chat.members) {
       const li = document.createElement('li');
-      const about = S.users.get(m.id)?.about || m.about || '';
-      li.innerHTML = `<span class="avatar"></span><div class="info"><div class="name">${esc(m.id === S.me.id ? 'Tú' : m.displayName)}</div><div class="preview">${esc(about || '@' + m.username)}</div></div>`;
-      setAvatar(li.querySelector('.avatar'), m.displayName, m.id);
+      li.innerHTML = `<span class="avatar"></span><div class="info"><div class="name">${esc(m.id === S.me.id ? 'Tú' : m.displayName)}</div><div class="preview">${esc(S.users.get(m.id)?.about || m.about || '@' + m.username)}</div></div>`;
+      setAvatar(li.querySelector('.avatar'), m.displayName, m.id, S.online.has(m.id));
       ul.appendChild(li);
     }
-  }
-  showModal('info-modal');
+  },
+  async load(kind, older = false) {
+    const chatId = this.chatId, req = ++this.req, box = $('info-items');
+    if (!older) {
+      if (kind !== this.kind || !this.items.length) box.innerHTML = '<p class="hint center">Cargando…</p>';
+      this.kind = kind;
+      $('info').querySelectorAll('.tabs button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.kind === kind)));
+    }
+    $('info-more').classList.add('hidden');
+    try {
+      const before = older && this.items.length ? `&before=${this.items[this.items.length - 1].id}` : '';
+      const data = await api(`/chats/${chatId}/shared?kind=${kind}&limit=60${before}`);
+      if (req !== this.req) return; // ya cambió de pestaña o cerró
+      this.items = older ? [...this.items, ...data.items] : data.items;
+      this.more = data.items.length === 60;
+      $('info').querySelectorAll('.tabs button').forEach((b) => (b.querySelector('i').textContent = data.counts[b.dataset.kind] || ''));
+      this.render();
+    } catch (e) {
+      if (req !== this.req) return;
+      if (older) { $('info-more').classList.remove('hidden'); toastInfo(e.message); } else box.innerHTML = `<p class="hint center">No se pudo cargar: ${esc(e.message)}</p>`;
+    }
+  },
+  who: (m) => `${m.senderId === S.me.id ? 'Tú' : m.senderName || ''} · ${fmtDay(m.createdAt)} ${fmtTime(m.createdAt)}`,
+  links: (m) => [...new Set((m.body.match(/https?:\/\/[^\s<]+/gi) || []).map((u) => u.replace(/[.,;:!?)\]}'"]+$/, '')))],
+  render() {
+    const box = $('info-items'), chat = S.chats.get(this.chatId);
+    const row = (href, extra, icon, title, sub, m) => `<a class="shared-row" href="${esc(href)}" target="_blank" rel="noopener" ${extra}><span class="ic">${icon}</span><span class="tx"><b>${esc(title)}</b><small>${esc(sub)}</small><small>${esc(this.who(m))}</small></span></a>`;
+    if (!this.items.length) {
+      const empty = { media: 'Aquí verás las fotos y videos', links: 'Aquí verás los links', docs: 'Aquí verás los documentos' }[this.kind];
+      box.innerHTML = `<p class="hint center">${empty} que compartan ${chat?.isGroup ? 'en este grupo' : 'en este chat'}.</p>`;
+    } else if (this.kind === 'media') {
+      box.innerHTML = `<div class="media-grid">${this.items.map((m) => `<button data-id="${m.id}" aria-label="${m.type === 'video' ? 'Video' : 'Foto'}, ${esc(this.who(m))}">${m.type === 'video'
+        ? `<video src="${esc(m.fileUrl)}#t=0.1" preload="metadata" muted playsinline tabindex="-1"></video>${this.PLAY}` : `<img src="${esc(m.fileUrl)}" alt="" loading="lazy">`}</button>`).join('')}</div>`;
+    } else if (this.kind === 'links') {
+      box.innerHTML = this.items.map((m) => this.links(m).map((u) => row(u, '', this.LINK, u.replace(/^https?:\/\/(www\.)?/i, '').split(/[/?#]/)[0], u, m)).join('')).join('');
+    } else {
+      box.innerHTML = this.items.map((m) => row(m.fileUrl, `download="${esc(m.fileName)}"`, this.DOC, m.fileName || 'Archivo', fmtSize(m.fileSize || 0), m)).join('');
+    }
+    $('info-more').classList.toggle('hidden', !this.more);
+  },
+  onMessage(m) {
+    if (m.chatId === this.chatId && ['image', 'video', 'file', 'text'].includes(m.type) && (m.type !== 'text' || /https?:\/\//i.test(m.body || ''))) this.load(this.kind);
+  },
+  bind() {
+    $('chat-info-btn').onclick = () => this.open();
+    $('info-back').onclick = () => this.close();
+    $('info-more').onclick = () => this.load(this.kind, true);
+    $('info').querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => { this.items = []; this.load(b.dataset.kind); }));
+    $('info-photo').onclick = () => {
+      const chat = S.chats.get(this.chatId), url = !chat.isGroup && S.users.get(otherMember(chat)?.id)?.avatarUrl;
+      if (url) Viewer.open(url, chatTitle(chat)); else toastInfo(chat.isGroup ? 'El grupo no tiene foto' : `${chatTitle(chat)} no tiene foto de perfil`);
+    };
+    // Los mismos botones del chat: se vuelve a él y empieza la llamada o el walkie
+    for (const k of ['voice', 'video', 'walkie']) $('info-' + k).onclick = () => { this.close(); $('btn-' + k).click(); };
+    $('info-items').onclick = (e) => {
+      const m = this.items.find((x) => x.id === Number(e.target.closest('[data-id]')?.dataset.id));
+      if (m) Viewer.open(m.fileUrl, this.who(m), m.type === 'video');
+    };
+  },
 };
-$('info-close').onclick = () => hideModal('info-modal');
-$('info-modal').onclick = (e) => { if (e.target === $('info-modal')) hideModal('info-modal'); };
-
+Info.bind();
 
 // ======================= Botón "atrás" =======================
 // Cada cosa que se abre (chat, ajustes, foto, ventana) se apila. El botón atrás de Android
@@ -1803,8 +1894,12 @@ const Viewer = {
   s: 1, tx: 0, ty: 0, pts: new Map(), lastD: 0, lastM: null, moved: false, lastTap: 0, startY: 0, dragY: 0,
   el: $('viewer'), stage: $('viewer-stage'), img: $('viewer-img'),
 
-  open(src, info) {
-    this.img.src = src;
+  open(src, info, video = false) {
+    this.stage.classList.toggle('hidden', video);
+    this.el.querySelector('.viewer-hint').classList.toggle('hidden', video);
+    const v = $('viewer-video');
+    v.classList.toggle('hidden', !video);
+    if (video) { v.src = src; v.play().catch(() => {}); } else this.img.src = src;
     $('viewer-info').textContent = info || '';
     $('viewer-download').href = src;
     this.el.classList.remove('hidden');
@@ -1814,6 +1909,8 @@ const Viewer = {
   close() {
     this.el.classList.add('hidden');
     this.img.removeAttribute('src');
+    const v = $('viewer-video');
+    if (v.hasAttribute('src')) { v.pause(); v.removeAttribute('src'); v.load(); }
     Back.drop('viewer');
   },
   reset() { this.s = 1; this.tx = 0; this.ty = 0; this.dragY = 0; this.apply(); },

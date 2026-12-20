@@ -188,16 +188,33 @@
   </div>
 
   <!-- Información del contacto o grupo -->
-  <div id="info-modal" class="modal hidden">
-    <div class="modal-card center">
-      <span id="info-avatar" class="avatar huge"></span>
-      <h2 id="info-name"></h2>
-      <p id="info-username" class="hint"></p>
-      <p id="info-about"></p>
-      <ul id="info-members" class="list small hidden"></ul>
-      <div class="row"><button type="button" id="info-close" class="ghost">Cerrar</button></div>
+  <section id="info" class="info-page hidden" role="dialog" aria-labelledby="info-title">
+    <header class="bar"><button id="info-back" class="back-light" aria-label="Volver"><svg viewBox="0 0 24 24"><path d="M20 11H7.8l5.6-5.6L12 4l-8 8 8 8 1.4-1.4L7.8 13H20z"/></svg></button><b id="info-title"></b></header>
+    <div class="info-body">
+      <div class="info-top">
+        <button id="info-photo" class="photo-btn" aria-label="Ver la foto en grande"><span id="info-avatar" class="avatar huge"></span></button>
+        <h2 id="info-name"></h2>
+        <p id="info-username" class="hint"></p>
+        <p id="info-status" class="hint"></p>
+        <div class="info-acts">
+          <button id="info-voice"><svg viewBox="0 0 24 24"><path d="M6.6 10.8a15 15 0 0 0 6.6 6.6l2.2-2.2a1 1 0 0 1 1-.25 11.4 11.4 0 0 0 3.6.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.6 3.6a1 1 0 0 1-.25 1z"/></svg><span>Llamar</span></button>
+          <button id="info-video"><svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg><span>Video</span></button>
+          <button id="info-walkie"><svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M8 1h2v5h6a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2V1zm1 8v4h6V9zm3 7a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg><span>Walkie</span></button>
+        </div>
+      </div>
+      <div id="info-about-card" class="info-card"><small>Info.</small><p id="info-about"></p></div>
+      <div class="info-card shared">
+        <div class="tabs" role="tablist">
+          <button role="tab" data-kind="media">Fotos y videos<i></i></button>
+          <button role="tab" data-kind="links">Links<i></i></button>
+          <button role="tab" data-kind="docs">Documentos<i></i></button>
+        </div>
+        <div id="info-items"></div>
+        <button id="info-more" class="load-more hidden">Ver más</button>
+      </div>
+      <div id="info-members-card" class="info-card"><small id="info-members-title"></small><ul id="info-members" class="list"></ul></div>
     </div>
-  </div>
+  </section>
 
   <!-- Nuevo grupo -->
   <div id="group-modal" class="modal hidden">
@@ -262,6 +279,7 @@
       <a id="viewer-download" aria-label="Descargar" download><svg viewBox="0 0 24 24"><path d="M5 20h14v-2H5zM19 9h-4V3H9v6H5l7 7z"/></svg></a>
     </div>
     <div id="viewer-stage" class="viewer-stage"><img id="viewer-img" alt="" draggable="false"></div>
+    <video id="viewer-video" class="hidden" controls playsinline></video>
     <p class="viewer-hint">Pellizca o toca dos veces para hacer zoom</p>
   </div>
 
