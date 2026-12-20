@@ -44,6 +44,8 @@ services:
     command:
       - -n
       - --listening-port=3478
+      - --listening-ip=192.168.68.100
+      - --relay-ip=192.168.68.100
       - --fingerprint
       - --use-auth-secret
       - --static-auth-secret=${TURN_SECRET:?Falta la variable TURN_SECRET}
