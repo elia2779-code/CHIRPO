@@ -145,6 +145,7 @@ function connectSocket() {
   const sk = (S.socket = io({ auth: { token: S.token } }));
   W.bind(sk);
   sk.on('connect', () => sk.emit('presence:list', null, (ids) => { S.online = new Set(ids); renderChatList(); renderHeader(); }));
+  sk.on('connect', () => sync());
   sk.on('connect_error', (e) => { if (e.message === 'No autorizado') logout(); });
   sk.on('message:new', onMessage);
   sk.on('chat:new', (chat) => { S.chats.set(chat.id, chat); rememberUsers(chat.members); renderChatList(); });
@@ -276,6 +277,7 @@ $('group-form').onsubmit = async (e) => {
 
 // ======================= Conversación =======================
 async function openChat(id) {
+  if (S.current !== id) Voice.pause();
   S.current = id;
   Back.push('chat', closeChat);
   const chat = S.chats.get(id);
@@ -296,6 +298,7 @@ async function openChat(id) {
   if (matchMedia('(min-width: 761px)').matches) $('text').focus();
 }
 function closeChat() {
+  Voice.pause();
   S.current = null; $('app').classList.remove('in-chat'); $('chat').classList.add('empty'); renderChatList(); W.render();
   Back.drop('chat');
 }
@@ -349,7 +352,7 @@ function messageHtml(chat, m, prev) {
     case 'image':
       content = `<img class="photo" src="${esc(m.fileUrl)}" alt="Foto" loading="lazy">${m.body ? `<div class="text">${linkify(m.body)}</div>` : ''}`; break;
     case 'audio':
-      content = `<audio controls preload="metadata" src="${esc(m.fileUrl)}"></audio>`; break;
+      content = Voice.html(m); break;
     case 'file':
       content = `<a class="file" href="${esc(m.fileUrl)}" download="${esc(m.fileName)}" target="_blank">
         <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm-1 7V3.5L18.5 9z"/></svg>
@@ -406,6 +409,7 @@ function renderMessages(scrollToEnd = false) {
       try { await navigator.clipboard.writeText(b.dataset.copy); toastInfo('Número copiado'); } catch { prompt('Copia el número:', b.dataset.copy); }
     };
   });
+  Voice.mount(box);
   const more = $('load-more');
   if (more) more.onclick = loadOlder;
   if (scrollToEnd || nearBottom) box.scrollTop = box.scrollHeight;
@@ -433,10 +437,280 @@ function markRead() {
   if (chat.unread || last.senderId !== S.me.id) S.socket?.emit('message:read', { chatId: chat.id, messageId: last.id });
   chat.unread = 0;
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { markRead(); renderChatList(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { markRead(); renderChatList(); wakeUp(); } });
+
+// ======================= Notas de voz =======================
+// Un solo reproductor para todas, fuera de la lista: así redibujar el chat no corta el audio
+const Voice = {
+  audio: new Audio(),
+  m: null,            // mensaje cargado en el reproductor
+  pos: new Map(),     // id -> segundo donde se quedó
+  waves: new Map(),   // archivo -> { path, seconds }
+  queue: Promise.resolve(),
+  drag: null,
+  BARS: 40,
+
+  html(m) {
+    const path = this.waves.get(m.fileUrl)?.path || this.path([]);
+    const svg = (cls) => `<svg class="v-bars ${cls}" viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><path d="${path}"/></svg>`;
+    return `<div class="voice" data-voice="${m.id}">
+      <span class="v-who"><span class="avatar"></span><svg class="v-mic" viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg></span>
+      <button type="button" class="v-play" aria-label="Reproducir"><svg viewBox="0 0 24 24"><path class="i-play" d="M7 4v16l13-8z"/><path class="i-pause" d="M6 4h4.5v16H6zm7.5 0H18v16h-4.5z"/></svg></button>
+      <div class="v-wave" role="slider" tabindex="0" aria-label="Posición" aria-valuemin="0" aria-valuemax="100">${svg('')}${svg('v-fill')}<span class="v-knob"></span></div>
+      <span class="v-time"></span>
+    </div>`;
+  },
+  // Una rayita por tramo; en silencio queda un punto
+  path(levels) {
+    const step = 160 / this.BARS;
+    return Array.from({ length: this.BARS }, (_, i) => {
+      const h = Math.max(0.01, (levels[i] || 0) * 24);
+      return `M${(i * step + step / 2).toFixed(1)} ${(14 - h / 2).toFixed(2)}v${h.toFixed(2)}`;
+    }).join('');
+  },
+  el(id) { return $('messages').querySelector(`.voice[data-voice="${id}"]`); },
+  find(id) { return (S.messages.get(S.current) || []).find((x) => String(x.id) === String(id)); },
+  // Las grabaciones del teléfono no traen la duración en el archivo: se usa la real (medida) o la que mandó quien grabó
+  total(m) {
+    const known = this.waves.get(m.fileUrl)?.seconds;
+    if (known) return known;
+    if (this.m?.id === m.id && Number.isFinite(this.audio.duration) && this.audio.duration > 0) return this.audio.duration;
+    return (m.durationMs || 0) / 1000;
+  },
+  time(m) { return this.m?.id === m.id ? this.audio.currentTime : this.pos.get(m.id) || 0; },
+
+  mount(box) {
+    this.seen?.disconnect();
+    this.seen = new IntersectionObserver((list) => {
+      for (const e of list) if (e.isIntersecting) { this.seen.unobserve(e.target); this.loadWave(e.target.dataset.voice); }
+    }, { root: box, rootMargin: '200px' });
+    box.querySelectorAll('.voice').forEach((el) => {
+      const m = this.find(el.dataset.voice);
+      if (!m) return;
+      setAvatar(el.querySelector('.avatar'), m.senderName || S.users.get(m.senderId)?.displayName, m.senderId);
+      this.paint(m);
+      if (!this.waves.has(m.fileUrl)) this.seen.observe(el);
+    });
+  },
+  // Dibuja las ondas reales del audio, de una en una para no cargar el teléfono
+  loadWave(id) {
+    const m = this.find(id);
+    if (!m || (m.fileSize || 0) > 4e6) return;
+    this.queue = this.queue.then(async () => {
+      if (!this.waves.has(m.fileUrl)) {
+        const res = await fetch(m.fileUrl);
+        if (!res.ok) return;
+        const buf = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(await res.arrayBuffer());
+        const data = buf.getChannelData(0), size = data.length / this.BARS, levels = [];
+        for (let i = 0; i < this.BARS; i++) {
+          let sum = 0; const from = Math.floor(i * size), to = Math.max(from + 1, Math.floor((i + 1) * size));
+          for (let k = from; k < to; k++) sum += (data[k] || 0) ** 2;
+          levels.push(Math.sqrt(sum / (to - from)));
+        }
+        const max = Math.max(...levels, 0.01);
+        this.waves.set(m.fileUrl, { path: this.path(levels.map((v) => (v / max < 0.06 ? 0 : (v / max) ** 0.7))), seconds: buf.duration });
+      }
+      this.el(m.id)?.querySelectorAll('.v-bars path').forEach((p) => p.setAttribute('d', this.waves.get(m.fileUrl).path));
+      this.paint(m);
+    }).catch(() => {}); // sin ondas se puede reproducir igual
+  },
+
+  paint(m, at = null) {
+    const el = this.el(m.id);
+    if (!el) return;
+    const total = this.total(m), t = at ?? this.time(m), p = total ? Math.min(1, Math.max(0, t / total)) : 0;
+    const playing = this.m?.id === m.id && !this.audio.paused;
+    el.style.setProperty('--p', p.toFixed(4));
+    el.classList.toggle('playing', playing);
+    const label = fmtDur(playing || t > 0 ? Math.floor(Math.min(t, total || t)) * 1000 : Math.max(1, total) * 1000);
+    const time = el.querySelector('.v-time');
+    if (time.textContent !== label) {
+      time.textContent = label;
+      el.querySelector('.v-wave').setAttribute('aria-valuenow', Math.round(p * 100));
+      el.querySelector('.v-play').setAttribute('aria-label', playing ? 'Pausar' : 'Reproducir');
+    }
+  },
+  // Avanza en cada cuadro de pantalla con el tiempo real del audio
+  loop() {
+    cancelAnimationFrame(this.raf);
+    const tick = () => {
+      if (!this.m || this.audio.paused) return;
+      if (this.drag?.id !== this.m.id) this.paint(this.m);
+      this.raf = requestAnimationFrame(tick);
+    };
+    tick();
+  },
+
+  async toggle(id) {
+    const m = this.find(id);
+    if (!m || m.pending) return;
+    if (this.m?.id === m.id) return this.audio.paused ? this.play(m) : this.audio.pause();
+    this.load(m);
+    const at = this.pos.get(m.id);
+    if (at) await this.goTo(m, at);
+    if (this.m?.id === m.id) this.play(m);
+  },
+  load(m) {
+    const old = this.m;
+    if (old) { this.pos.set(old.id, this.audio.currentTime); this.audio.pause(); }
+    this.m = m;
+    this.audio.src = m.fileUrl;
+    if (old) this.paint(old);
+  },
+  play(m) {
+    this.audio.play().catch((e) => {
+      if (e.name === 'AbortError' || this.m?.id !== m.id) return;
+      this.paint(m); toastInfo('No se pudo reproducir la nota de voz');
+    });
+  },
+  pause() { this.audio.pause(); },
+  wait(events, ready) {
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); events.forEach((ev) => this.audio.removeEventListener(ev, check)); resolve(); };
+      const check = () => { if (ready()) done(); };
+      const timer = setTimeout(done, 4000);
+      events.forEach((ev) => this.audio.addEventListener(ev, check));
+      check();
+    });
+  },
+  async goTo(m, seconds) {
+    const a = this.audio, same = () => this.m?.id === m.id;
+    this.seeking = true;
+    try {
+      await this.wait(['loadedmetadata', 'error', 'emptied'], () => a.readyState > 0 || a.error || !same());
+      if (!same() || !a.readyState) return;
+      // Sin duración en el archivo hay que llegar al final una vez para poder moverse dentro
+      if (!Number.isFinite(a.duration)) {
+        a.currentTime = 1e7;
+        await this.wait(['durationchange', 'seeked', 'emptied'], () => Number.isFinite(a.duration) || !same());
+        if (!same()) return;
+      }
+      a.currentTime = Math.min(seconds, Math.max(0, this.total(m) - 0.05));
+      await this.wait(['seeked', 'emptied'], () => !a.seeking || !same());
+    } finally { this.seeking = false; }
+  },
+  async seek(m, seconds) {
+    if (this.m?.id !== m.id) { this.pos.set(m.id, seconds); this.paint(m); return; }
+    const was = !this.audio.paused;
+    this.audio.pause();
+    await this.goTo(m, seconds);
+    if (this.m?.id !== m.id) return;
+    if (was) this.play(m); else this.paint(m);
+  },
+  markPlayed() {
+    const m = this.m;
+    if (m && m.senderId !== S.me.id && !(m.playedBy || []).includes(S.me.id)) S.socket?.emit('message:played', { messageId: m.id });
+  },
+  init() {
+    const a = this.audio, box = $('messages');
+    a.preload = 'auto';
+    a.addEventListener('playing', () => { this.markPlayed(); this.loop(); });
+    a.addEventListener('pause', () => { if (this.m && !this.seeking && !this.drag && !a.ended) this.paint(this.m); });
+    a.addEventListener('ended', () => {
+      if (this.seeking || !this.m) return;
+      const m = this.m;
+      this.m = null; this.pos.delete(m.id); a.removeAttribute('src'); a.load();
+      this.paint(m);
+    });
+    box.addEventListener('click', (e) => {
+      const b = e.target.closest('.v-play');
+      if (b) this.toggle(b.closest('.voice').dataset.voice);
+    });
+    const at = (e, w) => { const r = w.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
+    box.addEventListener('pointerdown', (e) => {
+      const w = e.target.closest('.v-wave'), m = w && this.find(w.closest('.voice').dataset.voice);
+      if (!m || m.pending) return;
+      w.setPointerCapture?.(e.pointerId);
+      this.drag = { id: m.id, m, w, p: at(e, w) };
+      this.paint(m, this.drag.p * this.total(m));
+    });
+    box.addEventListener('pointermove', (e) => {
+      const d = this.drag;
+      if (d) { d.p = at(e, d.w); this.paint(d.m, d.p * this.total(d.m)); }
+    });
+    for (const ev of ['pointerup', 'pointercancel']) box.addEventListener(ev, () => {
+      const d = this.drag;
+      if (!d) return;
+      this.drag = null;
+      if (ev === 'pointerup') this.seek(d.m, d.p * this.total(d.m)); else this.paint(d.m);
+    });
+    box.addEventListener('keydown', (e) => {
+      const w = e.target.closest?.('.v-wave'), dir = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+      const m = w && dir && this.find(w.closest('.voice').dataset.voice);
+      if (!m) return;
+      e.preventDefault();
+      this.seek(m, Math.min(this.total(m), Math.max(0, this.time(m) + dir * 2)));
+    });
+  },
+};
+Voice.init();
+
+// ======================= Ponerse al día =======================
+// Lo que pasó mientras el teléfono estaba sin conexión no llega por el socket: hay que pedirlo
+const Sync = { running: false, again: false, dirty: false };
+async function sync() {
+  if (Sync.running) { Sync.again = true; return; }
+  Sync.running = true;
+  try {
+    let tries = 0;
+    do { Sync.again = Sync.dirty = false; await syncNow(); } while ((Sync.again || Sync.dirty) && ++tries < 5);
+  } catch (e) { console.warn('No se pudo actualizar:', e.message); }
+  finally { Sync.running = false; }
+}
+async function syncNow() {
+  const chats = await api('/chats');
+  for (const c of chats) {
+    const old = S.chats.get(c.id);
+    rememberUsers(c.members);
+    if (!old) { S.chats.set(c.id, c); continue; }
+    // Un aviso en tiempo real pudo llegar antes que esta respuesta: gana lo más nuevo
+    for (const m of c.members) {
+      const o = old.members.find((x) => x.id === m.id);
+      if (o) { m.lastDelivered = Math.max(m.lastDelivered, o.lastDelivered); m.lastRead = Math.max(m.lastRead, o.lastRead); }
+    }
+    if (old.lastMessage && (!c.lastMessage || old.lastMessage.id > c.lastMessage.id)) c.lastMessage = old.lastMessage;
+    Object.assign(old, c);
+  }
+  for (const [id, list] of [...S.messages]) {
+    // Los chats que no están abiertos se vuelven a cargar al entrar
+    if (id !== S.current && !list.some((m) => m.pending)) { S.messages.delete(id); continue; }
+    const fresh = await api(`/chats/${id}/messages?limit=50`);
+    const key = () => list.map((m) => `${m.id}:${(m.playedBy || []).length}`).join();
+    const before = key();
+    const sent = list.filter((m) => !m.pending), pending = list.filter((m) => m.pending);
+    const ids = new Set(fresh.map((m) => m.id));
+    // Si faltan más de 50, los anteriores se piden con "Cargar mensajes anteriores"
+    const gap = fresh.length === 50 && sent.length > 0 && sent[sent.length - 1].id < fresh[0].id;
+    const merged = [...(gap ? [] : sent.filter((m) => !ids.has(m.id))), ...fresh].sort((a, b) => a.id - b.id);
+    if (gap || !sent.length) S.hasMore.set(id, fresh.length === 50);
+    list.splice(0, list.length, ...merged, ...pending); // la misma lista: los envíos en curso la siguen usando
+    if (S.current !== id) continue;
+    if (key() !== before) renderMessages(); else refreshTicks(S.chats.get(id));
+  }
+  // Ahora sí están en este teléfono: confirmar la entrega
+  for (const c of S.chats.values()) {
+    const mine = c.members.find((x) => x.id === S.me.id), last = c.lastMessage;
+    if (mine && last && last.id > mine.lastDelivered) S.socket?.emit('message:delivered', { chatId: c.id, messageId: last.id });
+  }
+  markRead(); renderChatList();
+  if (S.current) renderHeader();
+}
+// Al volver a la app la conexión puede parecer viva y estar muerta: se comprueba y, si no responde, se rehace
+function wakeUp() {
+  const sk = S.socket;
+  if (!sk) return;
+  sync();
+  if (!sk.connected) { sk.connect(); return; }
+  sk.timeout(4000).emit('presence:list', null, (err, ids) => {
+    if (S.socket !== sk) return;
+    if (err) { if (sk.connected) sk.disconnect().connect(); return; }
+    S.online = new Set(ids); renderChatList(); renderHeader();
+  });
+}
 
 // ======================= Eventos en tiempo real =======================
 function onMessage(m) {
+  Sync.dirty = true;
   let chat = S.chats.get(m.chatId);
   if (!chat) { api('/chats').then((cs) => { cs.forEach((c) => S.chats.set(c.id, c)); renderChatList(); }); return; }
   const list = S.messages.get(m.chatId);
@@ -461,13 +735,14 @@ function onReceipt({ chatId, userId, lastDelivered, lastRead }) {
   if (!mem) return;
   mem.lastDelivered = lastDelivered; mem.lastRead = lastRead;
   if (userId === S.me.id) return;
-  if (S.current === chatId) {
-    // Actualiza solo las palomitas sin redibujar todo
-    for (const el of $('messages').querySelectorAll('.msg.mine')) {
-      const m = (S.messages.get(chatId) || []).find((x) => x.id === Number(el.dataset.id));
-      const t = el.querySelector('.ticks');
-      if (m && t) t.outerHTML = ticksFor(chat, m);
-    }
+  if (S.current === chatId) refreshTicks(chat);
+}
+// Actualiza solo las palomitas sin redibujar todo
+function refreshTicks(chat) {
+  for (const el of $('messages').querySelectorAll('.msg.mine')) {
+    const m = (S.messages.get(chat.id) || []).find((x) => x.id === Number(el.dataset.id));
+    const t = el.querySelector('.ticks');
+    if (m && t) t.outerHTML = ticksFor(chat, m);
   }
 }
 
@@ -479,14 +754,6 @@ function onPlayed({ chatId, messageId, userId }) {
   // Cambia solo el color: redibujar cortaría el audio que esté sonando
   if (S.current === chatId) $('messages').querySelector(`.msg[data-id="${messageId}"]`)?.classList.toggle('played', isPlayed(chat, m));
 }
-// "play" no sube por el DOM: se escucha en la fase de captura
-$('messages').addEventListener('play', (e) => {
-  if (e.target.tagName !== 'AUDIO') return;
-  const id = Number(e.target.closest('.msg')?.dataset.id);
-  const m = (S.messages.get(S.current) || []).find((x) => x.id === id);
-  if (m && m.senderId !== S.me.id && !(m.playedBy || []).includes(S.me.id)) S.socket?.emit('message:played', { messageId: id });
-}, true);
-
 // Teclado del teléfono: la app ocupa solo la parte visible, para que siempre se vea lo que se escribe
 (() => {
   const box = $('messages'), vv = window.visualViewport;
@@ -699,6 +966,7 @@ micBtn.addEventListener('pointerdown', async (e) => {
   if (Rec.pressing) return;
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return alert('Tu navegador no permite grabar audio (se necesita HTTPS).');
   micBtn.setPointerCapture?.(e.pointerId);
+  Voice.pause();
   Rec.pressing = true; Rec.cancelled = false; Rec.startX = e.clientX;
   micBtn.classList.add('recording');
   let stream;
@@ -1266,7 +1534,7 @@ async function startNative() {
   Native.on('appState', ({ visible }) => {
     S.nativeVisible = !!visible;
     if (visible) {
-      markRead(); renderChatList(); if (W.chatId) W.keepAwake();
+      markRead(); renderChatList(); wakeUp(); if (W.chatId) W.keepAwake();
       if (!$('settings').classList.contains('hidden')) renderPermissions();
     }
   });

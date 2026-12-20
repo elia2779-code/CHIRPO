@@ -101,16 +101,7 @@ export function setupSocket(io) {
     online.set(me, count);
     if (count === 1) broadcastPresence(me, true).catch(console.error);
 
-    // Al conectarse, todo lo pendiente cuenta como "entregado" (sin bloquear el registro de eventos)
-    (async () => {
-      const { rows } = await q(
-        `SELECT cm.chat_id, (SELECT max(id) FROM messages WHERE chat_id = cm.chat_id) AS max_id
-         FROM chat_members cm WHERE cm.user_id=$1 AND cm.last_delivered <
-           COALESCE((SELECT max(id) FROM messages WHERE chat_id = cm.chat_id), 0)`,
-        [me]
-      );
-      for (const r of rows) await updateReceipt(r.chat_id, me, Number(r.max_id), false);
-    })().catch(console.error);
+    // Conectarse no cuenta como "entregado": la app lo confirma cuando ya tiene los mensajes (ver syncNow en app.js)
 
     socket.on('presence:list', async (_data, ack) => {
       if (typeof ack !== 'function') return;

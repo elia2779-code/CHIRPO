@@ -73,8 +73,25 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; }
 .msg .ticks { letter-spacing: -4px; padding-right: 4px; }
 .msg .ticks.read { color: var(--accent); }
 .msg img.photo { display: block; max-width: 100%; max-height: 320px; border-radius: 6px; cursor: zoom-in; }
-.msg audio { display: block; width: 260px; max-width: 100%; height: 40px; }
-.msg.played audio::-webkit-media-controls-enclosure { background: var(--accent); }
+/* Notas de voz: todas del mismo ancho, duren lo que duren */
+.msg.type-audio { position: relative; width: 300px; max-width: 86%; padding: 8px 10px 6px 8px; --v-idle: #b4bdc2; --v-on: #667781; }
+.msg.type-audio.played { --v-idle: #fdba74; --v-on: var(--accent); }
+.msg.type-audio .meta { position: absolute; right: 10px; bottom: 5px; margin: 0; }
+.voice { --p: 0; display: grid; grid-template-columns: 46px 32px minmax(0, 1fr); column-gap: 6px; align-items: center; }
+.v-who { position: relative; grid-row: 1 / 3; width: 44px; height: 44px; }
+.v-who .avatar { width: 44px; height: 44px; font-size: 16px; }
+.v-mic { position: absolute; right: -5px; bottom: -3px; width: 20px; height: 20px; color: var(--v-on); stroke: var(--mine); stroke-width: 2.5; paint-order: stroke; }
+.msg:not(.mine) .v-mic { stroke: var(--theirs); }
+.v-play { grid-row: 1 / 3; width: 32px; height: 44px; display: flex; align-items: center; justify-content: center; color: var(--v-on); }
+.v-play svg { width: 28px; height: 28px; }
+.v-play .i-pause, .voice.playing .i-play { display: none; }
+.voice.playing .i-pause { display: inline; }
+.v-wave { position: relative; height: 28px; margin: 0 6px; cursor: pointer; touch-action: pan-y; outline-offset: 4px; }
+.v-bars { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--v-idle); stroke-width: 2.4; stroke-linecap: round; }
+.v-bars path { vector-effect: non-scaling-stroke; }
+.v-fill { stroke: var(--v-on); clip-path: inset(0 calc(100% - var(--p) * 100%) 0 0); }
+.v-knob { position: absolute; top: 50%; left: calc(var(--p) * 100%); width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--v-on); }
+.v-time { grid-column: 3; margin-left: 2px; font-size: 11px; line-height: 16px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .msg .file { display: flex; gap: 10px; align-items: center; background: #0000000d; padding: 10px; border-radius: 6px; text-decoration: none; color: inherit; }
 .msg .file small { color: var(--muted); display: block; }
 .msg.type-call .text { display: flex; gap: 8px; align-items: center; color: var(--muted); }
