@@ -25,6 +25,12 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.firebase.messaging.FirebaseMessaging;
+import androidx.core.content.FileProvider;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 /** Puente entre la página (app.js) y Android. En JavaScript se llama "Chirpo". */
 @CapacitorPlugin(name = "Chirpo")
@@ -288,5 +294,53 @@ public class ChirpoPlugin extends Plugin {
 
     static SharedPreferences prefs(Context c) {
         return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    // ---------- Compartir un mensaje con otras apps (WhatsApp, Gmail…) ----------
+    // Con archivo: se descarga a la caché de la app y se comparte desde ahí. Sin archivo: solo el texto.
+    @PluginMethod
+    public void share(PluginCall call) {
+        String text = call.getString("text", "");
+        String url = call.getString("url", "");
+        String mime = call.getString("mime", "");
+        String name = call.getString("fileName", "");
+        Activity a = getActivity();
+        if (url == null || url.isEmpty()) {
+            Intent i = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+            a.runOnUiThread(() -> a.startActivity(Intent.createChooser(i, "Compartir")));
+            call.resolve();
+            return;
+        }
+        String server = getBridge().getConfig().getServerUrl();
+        if (server == null || !url.startsWith(server.replaceAll("/+$", "") + "/uploads/")) { call.reject("Archivo no permitido"); return; }
+        new Thread(() -> {
+            try {
+                File dir = new File(a.getCacheDir(), "compartir");
+                File[] old = dir.listFiles();
+                if (old != null) for (File f : old) f.delete();
+                dir.mkdirs();
+                String safe = (name == null || name.isEmpty() ? url.substring(url.lastIndexOf('/') + 1) : name).replaceAll("[^\\w.\\- ]", "_");
+                File out = new File(dir, safe.isEmpty() ? "archivo" : safe);
+                HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+                con.setConnectTimeout(15_000);
+                con.setReadTimeout(30_000);
+                String type = (mime == null || mime.isEmpty()) ? con.getContentType() : mime;
+                try (InputStream in = con.getInputStream(); FileOutputStream fo = new FileOutputStream(out)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) fo.write(buf, 0, n);
+                } finally { con.disconnect(); }
+                Uri uri = FileProvider.getUriForFile(a, a.getPackageName() + ".fileprovider", out);
+                Intent i = new Intent(Intent.ACTION_SEND)
+                    .setType(type == null ? "*/*" : type)
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (text != null && !text.isEmpty()) i.putExtra(Intent.EXTRA_TEXT, text);
+                a.runOnUiThread(() -> a.startActivity(Intent.createChooser(i, "Compartir")));
+                call.resolve();
+            } catch (Exception e) {
+                call.reject("No se pudo compartir");
+            }
+        }).start();
     }
 }
