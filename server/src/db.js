@@ -40,6 +40,7 @@ export function mapMessage(r) {
     durationMs: r.duration_ms,
     createdAt: r.created_at,
     playedBy: r.played_by ?? [],
+    forwarded: !!r.forwarded,
   };
 }
 
@@ -56,11 +57,12 @@ export async function memberIds(chatId) {
 // Devuelve un chat con sus miembros y último mensaje, visto por userId
 export async function getChatsForUser(userId, chatId = null) {
   const { rows } = await q(
-    `SELECT c.id, c.is_group, c.name, c.created_at,
+    `SELECT c.id, c.is_group, c.name, c.created_at, c.avatar_url, c.created_by,
+       (SELECT display_name FROM users WHERE id = c.created_by) AS created_by_name,
        (SELECT json_agg(json_build_object(
            'id', u.id, 'username', u.username, 'displayName', u.display_name,
            'lastSeen', u.last_seen, 'avatarUrl', u.avatar_url, 'about', u.about,
-           'lastDelivered', m2.last_delivered, 'lastRead', m2.last_read))
+           'lastDelivered', m2.last_delivered, 'lastRead', m2.last_read, 'joinedAt', m2.joined_at) ORDER BY m2.joined_at, u.id)
         FROM chat_members m2 JOIN users u ON u.id = m2.user_id WHERE m2.chat_id = c.id) AS members,
        (SELECT row_to_json(x) FROM (
            SELECT msg.*, su.display_name AS sender_name FROM messages msg
@@ -78,6 +80,9 @@ export async function getChatsForUser(userId, chatId = null) {
       isGroup: r.is_group,
       name: r.name,
       createdAt: r.created_at,
+      avatarUrl: r.avatar_url || null,
+      createdBy: r.created_by,
+      createdByName: r.created_by_name || null,
       members: (r.members || []).map((m) => ({ ...m, lastDelivered: Number(m.lastDelivered), lastRead: Number(m.lastRead) })),
       lastMessage: r.last_message ? mapMessage(r.last_message) : null,
       unread: r.unread,

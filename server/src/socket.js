@@ -1,6 +1,7 @@
 import { verifyToken } from './auth.js';
 import { q, mapMessage, isMember, memberIds } from './db.js';
 import { setupWalkie } from './walkie.js';
+import { setupGroupCalls } from './gcall.js';
 import { pushToUsers } from './push.js';
 import { addPendingCall, addIce, endPendingCall, pendingCallsFor } from './calls.js';
 
@@ -9,6 +10,7 @@ const MAX_TEXT = 4000;
 
 export function setupSocket(io) {
   const walkie = setupWalkie(io);
+  const groupCalls = setupGroupCalls(io);
 
   io.use((socket, next) => {
     try {
@@ -96,6 +98,7 @@ export function setupSocket(io) {
     const me = socket.user.id;
     socket.join(`user:${me}`);
     walkie(socket);
+    groupCalls(socket);
 
     const count = (online.get(me) || 0) + 1;
     online.set(me, count);
@@ -138,13 +141,14 @@ export function setupSocket(io) {
         if (needsFile && !/^\/uploads\/[\w-]+(\.[a-z0-9]+)?$/.test(fileUrl || '')) return reply({ error: 'Archivo inválido' });
 
         const { rows } = await q(
-          `INSERT INTO messages (chat_id, sender_id, type, body, file_url, file_name, file_size, mime, duration_ms)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+          `INSERT INTO messages (chat_id, sender_id, type, body, file_url, file_name, file_size, mime, duration_ms, forwarded)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
           [chatId, me, type, body, needsFile ? fileUrl : null,
            data.fileName ? String(data.fileName).slice(0, 200) : null,
            Number(data.fileSize) || null,
            data.mime ? String(data.mime).slice(0, 100) : null,
-           Number(data.durationMs) || null]
+           Number(data.durationMs) || null,
+           data.forwarded === true]
         );
         const msg = mapMessage({ ...rows[0], sender_name: await nameOf(me) });
         await q('UPDATE chat_members SET last_delivered=$3, last_read=$3 WHERE chat_id=$1 AND user_id=$2', [chatId, me, msg.id]);

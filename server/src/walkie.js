@@ -11,6 +11,12 @@ const floor = new Map();      // chatId -> { userId, socketId, timer }
 const MAX_TALK_MS = 60_000;   // máximo por turno
 const MAX_CHUNK = 16 * 1024;
 const lastAlert = new Map(); // "chatId:userId" -> hora del último aviso (para no avisar de más)
+// Lo último que se dijo por el walkie se guarda 20 minutos (solo en memoria) para volver a escucharlo
+export const KEEP_MS = 20 * 60_000;
+const RATE = 16000;                     // 1 byte por muestra (µ-law, 16 kHz)
+const MAX_CLIPS = 40, MAX_TOTAL = 40 * 1024 * 1024;
+const clips = new Map();                // chatId -> [{ id, userId, at, ms, data }]
+let clipSeq = 0;
 
 export function setupWalkie(io) {
   const stateOf = (chatId) => ({
@@ -24,11 +30,45 @@ export function setupWalkie(io) {
     for (const uid of await memberIds(chatId)) io.to(`user:${uid}`).emit('walkie:state', state);
   }
 
+  const metaOf = (c) => ({ id: c.id, chatId: c.chatId, userId: c.userId, at: c.at, ms: c.ms, expiresIn: Math.max(0, c.at + KEEP_MS - Date.now()) });
+  function prune() {
+    const now = Date.now();
+    let total = 0;
+    for (const [chatId, list] of clips) {
+      const keep = list.filter((c) => now - c.at < KEEP_MS);
+      if (keep.length) clips.set(chatId, keep); else clips.delete(chatId);
+      for (const c of keep) total += c.data.length;
+    }
+    // Límite de memoria: se quitan los más viejos de todos los chats
+    while (total > MAX_TOTAL) {
+      let oldest = null;
+      for (const list of clips.values()) if (list[0] && (!oldest || list[0].at < oldest.at)) oldest = list[0];
+      if (!oldest) break;
+      const list = clips.get(oldest.chatId); list.shift(); total -= oldest.data.length;
+      if (!list.length) clips.delete(oldest.chatId);
+    }
+  }
+  setInterval(prune, 60_000).unref();
+
+  // Termina un turno: si se dijo algo (más de un cuarto de segundo), se guarda para volver a escucharlo
+  async function saveClip(chatId, f) {
+    const bytes = f.chunks.reduce((n, b) => n + b.length, 0);
+    if (bytes < RATE / 4) return;
+    const c = { id: ++clipSeq, chatId, userId: f.userId, at: f.startedAt, ms: Math.round((bytes / RATE) * 1000), data: Buffer.concat(f.chunks) };
+    const list = clips.get(chatId) || [];
+    list.push(c);
+    while (list.length > MAX_CLIPS) list.shift();
+    clips.set(chatId, list);
+    prune();
+    for (const uid of await memberIds(chatId)) io.to(`user:${uid}`).emit('walkie:clip', metaOf(c));
+  }
+
   function releaseFloor(chatId) {
     const f = floor.get(chatId);
     if (!f) return false;
     clearTimeout(f.timer);
     floor.delete(chatId);
+    saveClip(chatId, f).catch(console.error);
     return true;
   }
 
@@ -97,6 +137,23 @@ export function setupWalkie(io) {
       if (!wasOn) alertStarted(chatId, me).catch(console.error);
     });
 
+    // Lo dicho en los últimos 20 minutos (aunque el walkie esté apagado)
+    socket.on('walkie:clips', async ({ chatId } = {}, ack) => {
+      if (typeof ack !== 'function') return;
+      chatId = Number(chatId);
+      if (!(await isMember(chatId, me))) return ack([]);
+      prune();
+      ack((clips.get(chatId) || []).map(metaOf));
+    });
+    socket.on('walkie:clip:get', async ({ id } = {}, ack) => {
+      if (typeof ack !== 'function') return;
+      for (const [chatId, list] of clips) {
+        const c = list.find((x) => x.id === Number(id));
+        if (c) return ack((await isMember(chatId, me)) && Date.now() - c.at < KEEP_MS ? { data: c.data } : { error: 'Ya no está disponible' });
+      }
+      ack({ error: 'Ya no está disponible' });
+    });
+
     socket.on('walkie:off', async ({ chatId } = {}) => {
       if (channels.get(Number(chatId))?.get(me) === socket.id) await turnOff(Number(chatId), me);
     });
@@ -112,6 +169,9 @@ export function setupWalkie(io) {
       floor.set(chatId, {
         userId: me,
         socketId: socket.id,
+        chunks: current ? current.chunks : [],
+        bytes: current ? current.bytes : 0,
+        startedAt: current ? current.startedAt : Date.now(),
         timer: setTimeout(async () => { releaseFloor(chatId); await broadcast(chatId); }, MAX_TALK_MS),
       });
       reply({ ok: true, maxMs: MAX_TALK_MS });
@@ -132,6 +192,7 @@ export function setupWalkie(io) {
       const f = floor.get(chatId);
       if (!f || f.socketId !== socket.id) return;
       if (!(chunk instanceof Buffer) || chunk.length > MAX_CHUNK) return;
+      if (f.bytes + chunk.length <= (MAX_TALK_MS / 1000 + 2) * RATE) { f.chunks.push(Buffer.from(chunk)); f.bytes += chunk.length; }
       for (const [uid, sid] of channels.get(chatId) || []) {
         if (uid !== me) io.to(sid).emit('walkie:audio', { chatId, userId: me, seq: meta.seq }, chunk);
       }

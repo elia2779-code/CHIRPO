@@ -68,3 +68,14 @@ CREATE TABLE IF NOT EXISTS message_plays (
   played_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (message_id, user_id)
 );
+
+-- Grupos: foto propia
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+
+-- Avisos dentro del chat (cambió el nombre del grupo, la foto…) y mensajes reenviados
+DO $$ BEGIN
+  ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_type_check;
+  ALTER TABLE messages ADD CONSTRAINT messages_type_check
+    CHECK (type IN ('text','image','video','audio','file','call','contact','location','system'));
+END $$;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS forwarded BOOLEAN NOT NULL DEFAULT false;

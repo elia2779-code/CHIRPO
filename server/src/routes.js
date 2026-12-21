@@ -4,7 +4,7 @@ import multer from 'multer';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
-import { q, mapMessage, isMember, getChatsForUser, contactIds } from './db.js';
+import { q, mapMessage, isMember, memberIds, getChatsForUser, contactIds } from './db.js';
 import { endPendingCall, getPendingCall } from './calls.js';
 import { signToken, requireAuth } from './auth.js';
 
@@ -251,6 +251,59 @@ export function apiRouter(io) {
       ),
     ]);
     res.json({ items: list.rows.map(mapMessage), counts: counts.rows[0] });
+  });
+
+  // ---------- Editar grupo: nombre y foto (cualquier miembro, como en WhatsApp) ----------
+  async function groupOf(req, res) {
+    const chatId = Number(req.params.id);
+    const { rows } = await q('SELECT * FROM chats WHERE id=$1', [chatId]);
+    if (!rows[0] || !(await isMember(chatId, req.user.id))) { res.status(403).json({ error: 'No eres miembro' }); return null; }
+    if (!rows[0].is_group) { res.status(400).json({ error: 'Solo los grupos se pueden editar' }); return null; }
+    return rows[0];
+  }
+  // Aviso dentro del chat ("Ana cambió el nombre del grupo") y datos nuevos del grupo a todos sus miembros
+  async function groupChanged(chatId, userId, text) {
+    const { rows } = await q(
+      `INSERT INTO messages (chat_id, sender_id, type, body) VALUES ($1,$2,'system',$3)
+       RETURNING *, (SELECT display_name FROM users WHERE id=$2) AS sender_name`,
+      [chatId, userId, text]
+    );
+    const msg = mapMessage(rows[0]);
+    await q('UPDATE chat_members SET last_delivered=$3, last_read=$3 WHERE chat_id=$1 AND user_id=$2', [chatId, userId, msg.id]);
+    for (const uid of await memberIds(chatId)) {
+      const [chat] = await getChatsForUser(uid, chatId);
+      io.to(`user:${uid}`).emit('chat:updated', chat);
+      io.to(`user:${uid}`).emit('message:new', msg);
+    }
+    return (await getChatsForUser(userId, chatId))[0];
+  }
+
+  r.patch('/chats/:id', async (req, res) => {
+    const chat = await groupOf(req, res);
+    if (!chat) return;
+    const name = String(req.body.name ?? '').trim().slice(0, 60);
+    if (!name) return res.status(400).json({ error: 'El grupo necesita nombre' });
+    if (name === chat.name) return res.json((await getChatsForUser(req.user.id, chat.id))[0]);
+    await q('UPDATE chats SET name=$1 WHERE id=$2', [name, chat.id]);
+    res.json(await groupChanged(chat.id, req.user.id, `cambió el nombre del grupo a «${name}»`));
+  });
+
+  r.post('/chats/:id/avatar', avatarUpload.single('file'), async (req, res) => {
+    const chat = await groupOf(req, res);
+    if (!chat) { if (req.file) fs.unlink(req.file.path, () => {}); return; }
+    if (!req.file) return res.status(400).json({ error: 'Sube una imagen JPG, PNG o WebP' });
+    await q('UPDATE chats SET avatar_url=$1 WHERE id=$2', [`/uploads/${req.file.filename}`, chat.id]);
+    removeOldAvatar(chat.avatar_url);
+    res.json(await groupChanged(chat.id, req.user.id, 'cambió la foto del grupo'));
+  });
+
+  r.delete('/chats/:id/avatar', async (req, res) => {
+    const chat = await groupOf(req, res);
+    if (!chat) return;
+    if (!chat.avatar_url) return res.json((await getChatsForUser(req.user.id, chat.id))[0]);
+    await q('UPDATE chats SET avatar_url=NULL WHERE id=$1', [chat.id]);
+    removeOldAvatar(chat.avatar_url);
+    res.json(await groupChanged(chat.id, req.user.id, 'quitó la foto del grupo'));
   });
 
   // ---------- Archivos (fotos, audios, documentos) ----------
