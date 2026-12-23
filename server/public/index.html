@@ -136,9 +136,14 @@
           <button id="walkie-off" class="walkie-off">Apagar</button>
         </div>
         <div id="walkie-members" class="walkie-members"></div>
+        <div id="ptt-hint" class="ptt-hint hidden" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 2a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8a2 2 0 0 0-2-2h-1V7a5 5 0 0 0-5-5zm-3 8V7a3 3 0 0 1 6 0v3z"/></svg><span>Desliza hacia arriba para no mantener</span><svg viewBox="0 0 24 24"><path d="M12 4l-7 7h4v9h6v-9h4z"/></svg></div>
         <button id="ptt" class="ptt" aria-label="Mantén presionado para hablar">
           <svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg>
         </button>
+        <div id="ptt-locked" class="ptt-locked hidden">
+          <button id="ptt-cancel" class="ptt-cancel">Cancelar</button>
+          <button id="ptt-send" class="ptt-send">Terminar</button>
+        </div>
         <p id="walkie-status" class="walkie-status"></p>
         <label class="walkie-vol"><svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9zm13.5 3A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/></svg><input id="walkie-volume" type="range" min="0" max="200" step="5" aria-label="Volumen del walkie"><span id="walkie-volume-val"></span></label>
       </div>
@@ -274,6 +279,7 @@
     <div class="call-controls">
       <button id="gcall-mute" class="round" aria-label="Silenciar"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-3.1A7 7 0 0 0 19 11z"/></svg></button>
       <button id="gcall-cam" class="round" aria-label="Cámara"><svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg></button>
+      <button id="gcall-flip" class="round hidden" aria-label="Cambiar de cámara"><svg viewBox="0 0 24 24"><path d="M9 3 7.2 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3zm3 4.5a5.5 5.5 0 0 1 5.2 3.7H19l-2.5 3-2.5-3h1.5A3.5 3.5 0 0 0 9.3 10l-1.5-1.2A5.5 5.5 0 0 1 12 7.5zm-4.5 4 2.5 3H8.5a3.5 3.5 0 0 0 6.2 1.5l1.5 1.2a5.5 5.5 0 0 1-9.4-2.7H5z"/></svg></button>
       <button id="gcall-hangup" class="round red" aria-label="Salir de la llamada"><svg viewBox="0 0 24 24"><path d="M12 9c-1.6 0-3.1.25-4.6.7v3.1a1 1 0 0 1-.55.9 11.5 11.5 0 0 0-2.7 1.9 1 1 0 0 1-1.4 0L.3 13.1a1 1 0 0 1 0-1.4A17 17 0 0 1 12 7a17 17 0 0 1 11.7 4.7 1 1 0 0 1 0 1.4l-2.5 2.5a1 1 0 0 1-1.4 0 11 11 0 0 0-2.7-1.9 1 1 0 0 1-.55-.9V9.7A15 15 0 0 0 12 9z"/></svg></button>
     </div>
   </div>
@@ -320,6 +326,7 @@
       <button id="call-cam" class="round" aria-label="Cámara">
         <svg viewBox="0 0 24 24"><path d="M17 10.5V7a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3.5l4 4v-11z"/></svg>
       </button>
+      <button id="call-flip" class="round hidden" aria-label="Cambiar de cámara"><svg viewBox="0 0 24 24"><path d="M9 3 7.2 5H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3.2L15 3zm3 4.5a5.5 5.5 0 0 1 5.2 3.7H19l-2.5 3-2.5-3h1.5A3.5 3.5 0 0 0 9.3 10l-1.5-1.2A5.5 5.5 0 0 1 12 7.5zm-4.5 4 2.5 3H8.5a3.5 3.5 0 0 0 6.2 1.5l1.5 1.2a5.5 5.5 0 0 1-9.4-2.7H5z"/></svg></button>
       <button id="call-hangup" class="round red" aria-label="Colgar">
         <svg viewBox="0 0 24 24"><path d="M12 9c-1.6 0-3.1.25-4.6.7v3.1a1 1 0 0 1-.55.9 11.5 11.5 0 0 0-2.7 1.9 1 1 0 0 1-1.4 0L.3 13.1a1 1 0 0 1 0-1.4A17 17 0 0 1 12 7a17 17 0 0 1 11.7 4.7 1 1 0 0 1 0 1.4l-2.5 2.5a1 1 0 0 1-1.4 0 11 11 0 0 0-2.7-1.9 1 1 0 0 1-.55-.9V9.7A15 15 0 0 0 12 9z"/></svg>
       </button>

@@ -1042,9 +1042,71 @@ async function finishRecording(send) {
   } catch (err) { alert(err.message); }
 }
 
+// ======================= Cámara de las llamadas =======================
+// Cambiar entre cámara delantera y trasera, y volver a encenderla si se quedó congelada
+// (al salir de la app el teléfono apaga la cámara y al volver no siempre la devuelve).
+const Cam = {
+  // Saca una cámara nueva. Antes suelta la anterior: muchos teléfonos no abren dos a la vez.
+  async track(facing, size, old) {
+    old?.stop();
+    const v = { facingMode: { ideal: facing }, ...size };
+    const st = await navigator.mediaDevices.getUserMedia({ video: v, audio: false });
+    return st.getVideoTracks()[0];
+  },
+  // Cambia la pista de video en la llamada (sin colgar) para cada conexión
+  async swap(stream, pcs, track) {
+    const old = stream.getVideoTracks()[0];
+    if (old) { stream.removeTrack(old); old.stop(); }
+    stream.addTrack(track);
+    for (const pc of pcs) {
+      const sender = pc.getSenders().find((x) => x.track?.kind === 'video') || pc.getTransceivers().find((t) => t.receiver.track?.kind === 'video')?.sender;
+      if (sender) await sender.replaceTrack(track).catch(() => {});
+    }
+  },
+  // ¿La cámara está muerta o congelada?
+  dead(stream) {
+    const t = stream?.getVideoTracks()[0];
+    return !!t && (t.readyState === 'ended' || t.muted);
+  },
+  // ¿Este teléfono tiene más de una cámara?
+  async many() {
+    try { return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput').length > 1; } catch { return false; }
+  },
+};
+
+// El cuadrito de tu cámara se puede arrastrar; al soltarlo se pega al lado más cercano
+function draggable(el, area) {
+  let start = null;
+  el.style.touchAction = 'none';
+  el.addEventListener('pointerdown', (e) => {
+    const r = el.getBoundingClientRect();
+    start = { x: e.clientX, y: e.clientY, left: r.left, top: r.top, moved: false };
+    el.setPointerCapture?.(e.pointerId);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (!start.moved && Math.hypot(dx, dy) < 6) return;
+    start.moved = true; el.classList.add('dragging');
+    const a = area.getBoundingClientRect(), r = el.getBoundingClientRect(), m = 8;
+    const left = Math.min(Math.max(start.left + dx, a.left + m), a.right - r.width - m);
+    const top = Math.min(Math.max(start.top + dy, a.top + m), a.bottom - r.height - m);
+    Object.assign(el.style, { left: left - a.left + 'px', top: top - a.top + 'px', right: 'auto', bottom: 'auto' });
+  });
+  const end = () => {
+    if (!start) return;
+    const moved = start.moved; start = null; el.classList.remove('dragging');
+    if (!moved) return;
+    const a = area.getBoundingClientRect(), r = el.getBoundingClientRect(), m = 16;
+    const left = r.left + r.width / 2 < a.left + a.width / 2 ? m : a.width - r.width - m;
+    el.style.left = left + 'px';
+  };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+}
+
 // ======================= Llamadas (WebRTC 1 a 1) =======================
 const Call = {
-  sk: null, pc: null, local: null, info: null, pendingIce: [], ringTimer: null, startedAt: 0, clock: null, ring: null,
+  sk: null, pc: null, local: null, info: null, pendingIce: [], ringTimer: null, startedAt: 0, clock: null, ring: null, facing: 'user',
 
   bind(sk) {
     this.sk = sk;
@@ -1067,12 +1129,17 @@ const Call = {
       const t = this.local?.getVideoTracks()[0]; if (!t) return;
       t.enabled = !t.enabled; $('call-cam').classList.toggle('off', !t.enabled);
     };
+    $('call-flip').onclick = () => this.flip();
+    draggable($('local-video'), $('call'));
+    // Al volver a la app: si la cámara se quedó congelada, se vuelve a encender
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => this.revive(), 700); });
     $('btn-voice').onclick = () => (S.chats.get(S.current)?.isGroup ? GCall.join(S.current, false) : this.start(false));
     $('btn-video').onclick = () => (S.chats.get(S.current)?.isGroup ? GCall.join(S.current, true) : this.start(true));
   },
 
   async getMedia(video) {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Tu navegador no permite llamadas (se necesita HTTPS).');
+    this.facing = 'user';
     try { return await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { facingMode: 'user', width: { ideal: 1280 } } : false }); }
     catch { throw new Error('No se pudo usar el micrófono o la cámara. Revisa los permisos.'); }
   },
@@ -1101,6 +1168,44 @@ const Call = {
     setAvatar($('call-avatar'), peerName, peerId);
     $('call-status').textContent = status;
     $('local-video').srcObject = this.local;
+    $('local-video').classList.remove('back');
+    $('local-video').removeAttribute('style');
+    $('call-flip').classList.add('hidden');
+    if (video) Cam.many().then((n) => $('call-flip').classList.toggle('hidden', !n || !this.info?.video));
+  },
+
+  // Cambia entre la cámara de adelante y la de atrás
+  async flip() {
+    if (!this.info?.video || !this.local || this.flipping) return;
+    this.flipping = true;
+    const want = this.facing === 'user' ? 'environment' : 'user', old = this.local.getVideoTracks()[0], on = old?.enabled !== false;
+    try {
+      let t;
+      try { t = await Cam.track(want, { width: { ideal: 1280 } }, old); this.facing = want; }
+      catch { t = await Cam.track(this.facing, { width: { ideal: 1280 } }); toastInfo('No se pudo cambiar de cámara'); }
+      t.enabled = on;
+      await Cam.swap(this.local, this.pc ? [this.pc] : [], t);
+      $('local-video').classList.toggle('back', this.facing === 'environment');
+      $('local-video').srcObject = this.local;
+    } catch { toastInfo('No se pudo encender la cámara'); }
+    this.flipping = false;
+  },
+
+  // Si al volver a la app la cámara está apagada o congelada, se vuelve a pedir
+  async revive() {
+    if (!this.info?.video || !this.local || this.flipping) return;
+    $('remote-video').play?.().catch(() => {});
+    $('local-video').play?.().catch(() => {});
+    if (!Cam.dead(this.local)) return;
+    this.flipping = true;
+    try {
+      const old = this.local.getVideoTracks()[0], on = old?.enabled !== false;
+      const t = await Cam.track(this.facing, { width: { ideal: 1280 } }, old);
+      t.enabled = on;
+      await Cam.swap(this.local, this.pc ? [this.pc] : [], t);
+      $('local-video').srcObject = this.local;
+    } catch {}
+    this.flipping = false;
   },
 
   async start(video) {
@@ -1247,6 +1352,14 @@ const Call = {
 
 
 // ======================= Walkie-talkie =======================
+const LOCK_PX = 70; // cuánto hay que deslizar hacia arriba para dejarlo fijo
+// Hora del clip; si no es de hoy, también dice "ayer"
+function fmtClipDay(t) {
+  const d = new Date(t), today = new Date();
+  if (d.toDateString() === today.toDateString()) return fmtTime(t);
+  const y = new Date(today); y.setDate(y.getDate() - 1);
+  return (d.toDateString() === y.toDateString() ? 'ayer ' : d.toLocaleDateString([], { day: 'numeric', month: 'short' }) + ' ') + fmtTime(t);
+}
 // Cómo funciona:
 //  - Encender: se pide el micrófono y se avisa al servidor que escuchas ese chat (un canal a la vez).
 //  - Mantener presionado: el servidor te da el turno; tu voz se manda en pedacitos de 80 ms
@@ -1273,7 +1386,7 @@ const ULAW_DEC = new Float32Array(256).map((_, u) => {
 
 const W = {
   sk: null, chatId: null, states: new Map(), ctx: null, stream: null, src: null, node: null, sink: null,
-  talking: false, pressing: false, inBuf: [], seq: 0, playTime: 0, wakeLock: null, talkTimer: null,
+  talking: false, pressing: false, locked: false, inBuf: [], seq: 0, playTime: 0, wakeLock: null, talkTimer: null,
 
   bind(sk) {
     this.sk = sk;
@@ -1318,8 +1431,28 @@ const W = {
     $('wb-off').onclick = () => this.off();
     $('wb-open').onclick = () => this.chatId && openChat(this.chatId);
     const ptt = $('ptt');
-    ptt.addEventListener('pointerdown', (e) => { e.preventDefault(); ptt.setPointerCapture?.(e.pointerId); this.talkStart(); });
-    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) ptt.addEventListener(ev, () => this.talkEnd());
+    // Mantener presionado para hablar. Si deslizas el dedo hacia arriba queda fijo:
+    // ya puedes soltar y luego tocas "Terminar" (o "Cancelar").
+    let startY = null;
+    ptt.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (this.locked) return this.talkEnd(); // tocarlo otra vez también termina
+      startY = e.clientY; ptt.setPointerCapture?.(e.pointerId); this.talkStart();
+    });
+    ptt.addEventListener('pointermove', (e) => {
+      if (startY === null || !this.pressing || this.locked) return;
+      const dy = Math.max(0, startY - e.clientY);
+      ptt.style.setProperty('--lift', Math.min(dy, LOCK_PX) + 'px');
+      $('ptt-hint').classList.toggle('near', dy > LOCK_PX / 2);
+      if (dy >= LOCK_PX) this.lock();
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) ptt.addEventListener(ev, () => {
+      if (startY === null) return;
+      startY = null; ptt.style.removeProperty('--lift');
+      if (!this.locked) this.talkEnd();
+    });
+    $('ptt-send').onclick = () => this.talkEnd();
+    $('ptt-cancel').onclick = () => this.talkEnd(true);
     ptt.addEventListener('contextmenu', (e) => e.preventDefault());
     // En computadora también se puede usar la barra espaciadora (si no estás escribiendo)
     document.addEventListener('keydown', (e) => {
@@ -1382,7 +1515,7 @@ const W = {
   },
 
   stopLocal() {
-    this.talking = false; this.pressing = false;
+    this.talking = false; this.pressing = false; this.locked = false;
     clearTimeout(this.talkTimer);
     this.stream?.getTracks().forEach((t) => t.stop());
     try { this.src?.disconnect(); this.node?.disconnect(); this.sink?.disconnect(); } catch {}
@@ -1413,15 +1546,25 @@ const W = {
     });
   },
 
-  talkEnd() {
+  // Dejar el walkie hablando sin mantener el dedo
+  lock() {
+    if (!this.pressing || this.locked) return;
+    this.locked = true;
+    navigator.vibrate?.(30);
+    this.refresh();
+  },
+
+  // cancel: lo que dijiste no se guarda para volver a escucharlo
+  talkEnd(cancel = false) {
     if (!this.pressing) return;
-    this.pressing = false;
+    this.pressing = false; this.locked = false;
     clearTimeout(this.talkTimer);
     if (this.talking) {
       this.talking = false;
-      this.flush(true);
-      this.sk.emit('walkie:talk:end', { chatId: this.chatId });
-      this.beep(700, 0.08);
+      if (cancel) this.inBuf = []; else this.flush(true);
+      this.sk.emit('walkie:talk:end', { chatId: this.chatId, cancel });
+      cancel ? this.beep(400, 0.12) : this.beep(700, 0.08);
+      if (cancel) toastInfo('Cancelado: no se guardó');
     }
     this.refresh();
   },
@@ -1487,7 +1630,7 @@ const W = {
     return this.out;
   },
 
-  // ---- Lo dicho en los últimos 20 minutos, para volver a escucharlo ----
+  // ---- Lo dicho en las últimas 24 horas, para volver a escucharlo ----
   clips: new Map(), // chatId -> [{ id, userId, at, ms, expires }]
   addClip(c) {
     const list = (this.clips.get(c.chatId) || []).filter((x) => x.id !== c.id);
@@ -1525,11 +1668,12 @@ const W = {
     const chat = S.chats.get(this.clipsChat), list = this.clipsOf(this.clipsChat);
     if (!chat) return;
     const ul = $('wclips-list');
-    if (!list.length) { ul.innerHTML = '<li class="hint center">No hay nada de los últimos 20 minutos.</li>'; this.renderRecent(); return; }
+    if (!list.length) { ul.innerHTML = '<li class="hint center">No hay nada de las últimas 24 horas.</li>'; this.renderRecent(); return; }
     ul.innerHTML = [...list].reverse().map((c) => {
       const m = chat.members.find((x) => x.id === c.userId), left = Math.max(1, Math.ceil((c.expires - Date.now()) / 60000));
+      const leftText = left < 60 ? `${left} min` : `${Math.round(left / 60)} h`;
       return `<li data-clip="${c.id}" class="${this.playing?.id === c.id ? 'playing' : ''}"><button class="wplay" aria-label="Escuchar">${this.playing?.id === c.id ? '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg>'}</button>
-        <span class="avatar"></span><span class="wtx"><b>${esc(c.userId === S.me.id ? 'Tú' : m?.displayName || 'Alguien')}</b><small>${fmtTime(c.at)} · ${fmtDur(c.ms)} · se borra en ${left} min</small></span></li>`;
+        <span class="avatar"></span><span class="wtx"><b>${esc(c.userId === S.me.id ? 'Tú' : m?.displayName || 'Alguien')}</b><small>${fmtClipDay(c.at)} · ${fmtDur(c.ms)} · se borra en ${leftText}</small></span></li>`;
     }).join('');
     ul.querySelectorAll('li[data-clip]').forEach((li) => {
       const c = list.find((x) => x.id === Number(li.dataset.clip)), m = chat.members.find((x) => x.id === c.userId);
@@ -1611,13 +1755,18 @@ const W = {
     const otherSpeaking = st?.speakerId && st.speakerId !== S.me.id;
     ptt.disabled = !others || !!otherSpeaking;
     ptt.classList.toggle('talking', this.pressing);
+    ptt.classList.toggle('locked', this.locked);
+    $('ptt-hint').classList.toggle('hidden', !this.pressing || this.locked);
+    if (!this.pressing) $('ptt-hint').classList.remove('near');
+    $('ptt-locked').classList.toggle('hidden', !this.locked);
     ptt.classList.toggle('listening', !!otherSpeaking);
     $('walkie-status').textContent =
-      this.talking ? 'Hablando… suelta para terminar'
+      this.locked ? (this.talking ? 'Hablando… toca Terminar cuando acabes' : 'Conectando…')
+      : this.talking ? 'Hablando… suelta para terminar, o desliza hacia arriba para dejarlo fijo'
       : this.pressing ? 'Conectando…'
       : otherSpeaking ? this.speakingText(chat.id)
       : !others ? (chat.isGroup ? 'Nadie más del grupo tiene el walkie encendido' : `${chatTitle(chat).split(' ')[0]} no tiene el walkie encendido`)
-      : 'Mantén presionado para hablar';
+      : 'Mantén presionado para hablar (desliza hacia arriba para no mantener)';
   },
 };
 
@@ -2385,6 +2534,44 @@ const GCall = {
     $('gcall-join').onclick = () => S.current && this.join(S.current);
     $('gcall-mute').onclick = () => { this.mic = !this.mic; this.local?.getAudioTracks().forEach((t) => (t.enabled = this.mic)); this.sendMedia(); this.renderGrid(); };
     $('gcall-cam').onclick = () => { this.cam = !this.cam; this.local?.getVideoTracks().forEach((t) => (t.enabled = this.cam)); this.sendMedia(); this.renderGrid(); };
+    $('gcall-flip').onclick = () => this.flip();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => this.revive(), 700); });
+  },
+
+  size: { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { max: 24 } },
+  pcs() { return [...this.peers.values()].map((p) => p.pc); },
+  async flip() {
+    if (!this.chatId || !this.video || !this.local || this.flipping) return;
+    this.flipping = true;
+    const want = this.facing === 'user' ? 'environment' : 'user', old = this.local.getVideoTracks()[0];
+    try {
+      let t;
+      try { t = await Cam.track(want, this.size, old); this.facing = want; }
+      catch { t = await Cam.track(this.facing, this.size); toastInfo('No se pudo cambiar de cámara'); }
+      t.enabled = this.cam;
+      await Cam.swap(this.local, this.pcs(), t);
+    } catch { toastInfo('No se pudo encender la cámara'); }
+    this.flipping = false;
+    this.refreshMine();
+  },
+  async revive() {
+    if (!this.chatId || !this.video || !this.local || this.flipping) return;
+    $('gcall-grid').querySelectorAll('video').forEach((v) => v.play?.().catch(() => {}));
+    if (!Cam.dead(this.local)) return;
+    this.flipping = true;
+    try {
+      const t = await Cam.track(this.facing, this.size, this.local.getVideoTracks()[0]);
+      t.enabled = this.cam;
+      await Cam.swap(this.local, this.pcs(), t);
+    } catch {}
+    this.flipping = false;
+    this.refreshMine();
+  },
+  // Vuelve a pintar tu cuadro (con la cámara nueva)
+  refreshMine() {
+    const v = $('gcall-grid').querySelector(`.tile[data-uid="${S.me.id}"] video`);
+    if (v) { v.srcObject = null; v.srcObject = this.local; }
+    this.renderGrid();
   },
 
   async join(chatId, video) {
@@ -2402,7 +2589,7 @@ const GCall = {
       this.local = await navigator.mediaDevices.getUserMedia({ audio: true, video: this.video ? { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { max: 24 } } : false })
         .catch(() => { throw new Error('No se pudo usar el micrófono o la cámara. Revisa los permisos.'); });
     } catch (e) { return alert(e.message); }
-    Object.assign(this, { chatId, mic: true, cam: this.video, startedAt: 0 });
+    Object.assign(this, { chatId, mic: true, cam: this.video, startedAt: 0, facing: 'user' });
     this.show();
     try { await this.enter(false); }
     catch (e) { this.cleanup(); alert(e.message); }
@@ -2508,6 +2695,8 @@ const GCall = {
     $('gcall-name').textContent = chat ? chatTitle(chat) : 'Llamada de grupo';
     $('gcall').classList.toggle('has-video', this.video);
     $('gcall-cam').classList.toggle('hidden', !this.video);
+    $('gcall-flip').classList.add('hidden');
+    if (this.video) Cam.many().then((n) => $('gcall-flip').classList.toggle('hidden', !n || !this.video));
     $('gcall').classList.remove('hidden');
     this.renderGrid();
   },
@@ -2541,6 +2730,7 @@ const GCall = {
       const showVideo = this.video && (mine ? this.cam : p?.cam && stream?.getVideoTracks().length > 0);
       t.classList.toggle('novideo', !showVideo);
       t.classList.toggle('mine', mine);
+      t.classList.toggle('back', mine && this.facing === 'environment');
       t.classList.toggle('muted', mine ? !this.mic : p ? !p.mic : false);
       t.classList.toggle('waiting', !mine && !p?.ok);
       t.querySelector('.tname').textContent = !mine && !p?.ok ? `${name} · conectando…` : name;

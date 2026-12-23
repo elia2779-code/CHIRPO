@@ -58,7 +58,7 @@ CREATE INDEX IF NOT EXISTS push_tokens_user_idx ON push_tokens(user_id);
 DO $$ BEGIN
   ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_type_check;
   ALTER TABLE messages ADD CONSTRAINT messages_type_check
-    CHECK (type IN ('text','image','video','audio','file','call','contact','location'));
+    CHECK (type IN ('text','image','video','audio','file','call','contact','location','system'));
 END $$;
 
 -- Quién ya escuchó cada nota de voz
