@@ -150,6 +150,7 @@ function connectSocket() {
   sk.on('message:new', onMessage);
   sk.on('chat:new', (chat) => { S.chats.set(chat.id, chat); rememberUsers(chat.members); renderChatList(); });
   sk.on('chat:updated', onChatUpdated);
+  sk.on('chat:removed', ({ chatId, name, self }) => removeChat(chatId, self ? `Saliste del grupo «${name}»` : `Te quitaron del grupo «${name}»`));
   sk.on('user:updated', onUserUpdated);
   sk.on('receipt', onReceipt);
   sk.on('message:played', onPlayed);
@@ -1869,6 +1870,20 @@ function onChatUpdated(chat) {
   if (S.current === chat.id) renderHeader();
 }
 
+// Ya no soy miembro (salí o me quitaron): se cierra todo lo de ese chat
+function removeChat(chatId, text) {
+  if (!S.chats.has(chatId)) return;
+  if (GCall.chatId === chatId) GCall.cleanup();
+  if (W.chatId === chatId) { W.stopLocal(); W.chatId = null; W.refresh?.(); }
+  if (GroupEdit.chatId === chatId) { hideModal('gedit-modal'); GroupEdit.chatId = null; }
+  if (GroupAdd.chatId === chatId) { hideModal('gadd-modal'); GroupAdd.chatId = null; }
+  if (Info.chatId === chatId) Info.close();
+  if (S.current === chatId) closeChat();
+  S.chats.delete(chatId); S.messages.delete(chatId);
+  renderChatList();
+  if (text) toastInfo(text);
+}
+
 function onUserUpdated(u) {
   rememberUsers([u]);
   for (const c of S.chats.values()) {
@@ -2047,6 +2062,8 @@ const Info = {
     $('info-members-card').classList.toggle('hidden', !chat.isGroup);
     $('info-edit').classList.toggle('hidden', !chat.isGroup);
     $('info-created').classList.toggle('hidden', !chat.isGroup);
+    $('info-leave').classList.toggle('hidden', !chat.isGroup);
+    const admin = chat.adminId === S.me.id;
     const ul = $('info-members');
     ul.innerHTML = '';
     if (!chat.isGroup) return;
@@ -2054,7 +2071,7 @@ const Info = {
     $('info-created').textContent = (creator ? `Creado por ${creator}` : 'Grupo') + ` el ${new Date(chat.createdAt).toLocaleDateString([], { day: 'numeric', month: 'long', year: 'numeric' })}`;
     $('info-members-title').textContent = `${chat.members.length} miembros`;
     // Primero tú, luego quien lo creó y después por orden de llegada
-    const order = [...chat.members].sort((a, b) => (b.id === S.me.id) - (a.id === S.me.id) || (b.id === chat.createdBy) - (a.id === chat.createdBy));
+    const order = [...chat.members].sort((a, b) => (b.id === S.me.id) - (a.id === S.me.id) || (b.id === chat.adminId) - (a.id === chat.adminId));
     for (const m of order) {
       const u = { ...m, ...(S.users.get(m.id) || {}) };
       const state = m.id === S.me.id ? '' : S.online.has(m.id) ? 'en línea' : u.lastSeen ? `últ. vez ${fmtDay(u.lastSeen).toLowerCase()} ${fmtTime(u.lastSeen)}` : '';
@@ -2062,11 +2079,11 @@ const Info = {
       li.className = 'member';
       li.dataset.uid = m.id;
       li.innerHTML = `<span class="avatar"></span><div class="info">
-        <div class="name">${esc(m.id === S.me.id ? 'Tú' : u.displayName)}${m.id === chat.createdBy ? '<span class="tag">Creador del grupo</span>' : ''}</div>
+        <div class="name">${esc(m.id === S.me.id ? 'Tú' : u.displayName)}${m.id === chat.adminId ? '<span class="tag">Admin del grupo</span>' : ''}</div>
         <div class="preview">@${esc(u.username)}${state ? ' · ' + esc(state) : ''}</div>
         ${u.about ? `<div class="preview about">${esc(u.about)}</div>` : ''}
         ${m.joinedAt ? `<div class="preview joined">${m.id === chat.createdBy ? 'Creó el grupo' : 'En el grupo desde'} el ${esc(new Date(m.joinedAt).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }))}</div>` : ''}
-      </div>${m.id === S.me.id ? '' : '<span class="go" aria-hidden="true">›</span>'}`;
+      </div>${m.id === S.me.id ? '' : admin ? `<button class="kick" aria-label="Quitar a ${esc(u.displayName)} del grupo">Quitar</button>` : '<span class="go" aria-hidden="true">›</span>'}`;
       setAvatar(li.querySelector('.avatar'), u.displayName, m.id, S.online.has(m.id));
       if (m.id !== S.me.id) { li.tabIndex = 0; li.setAttribute('role', 'button'); li.setAttribute('aria-label', `Escribir a ${u.displayName}`); }
       ul.appendChild(li);
@@ -2127,9 +2144,28 @@ const Info = {
     for (const k of ['voice', 'video', 'walkie']) $('info-' + k).onclick = () => { this.close(); $('btn-' + k).click(); };
     $('info-edit').onclick = () => GroupEdit.open(this.chatId);
     // Tocar a un miembro abre su chat
+    $('info-add').onclick = () => GroupAdd.open(this.chatId);
+    $('info-leave').onclick = async () => {
+      const chat = S.chats.get(this.chatId);
+      if (!chat || !confirm(`¿Salir del grupo «${chat.name}»? Dejarás de recibir sus mensajes.`)) return;
+      try {
+        await api(`/chats/${chat.id}/members/${S.me.id}`, { method: 'DELETE' });
+        removeChat(chat.id, `Saliste del grupo «${chat.name}»`);
+      } catch (err) { toastInfo(err.message); }
+    };
     $('info-members').onclick = async (e) => {
       const uid = Number(e.target.closest('li.member')?.dataset.uid);
       if (!uid || uid === S.me.id) return;
+      if (e.target.closest('.kick')) {
+        const chat = S.chats.get(this.chatId), m = chat?.members.find((x) => x.id === uid);
+        if (!chat || !confirm(`¿Quitar a ${m?.displayName || 'esta persona'} del grupo?`)) return;
+        try {
+          await api(`/chats/${chat.id}/members/${uid}`, { method: 'DELETE' });
+          chat.members = chat.members.filter((x) => x.id !== uid);
+          this.head(); renderHeader();
+        } catch (err) { toastInfo(err.message); }
+        return;
+      }
       try {
         const chat = await api('/chats', { method: 'POST', json: { userId: uid } });
         S.chats.set(chat.id, chat); rememberUsers(chat.members);
@@ -2334,6 +2370,65 @@ const GroupEdit = {
   },
 };
 GroupEdit.bind();
+
+// ======================= Agregar miembros a un grupo =======================
+const GroupAdd = {
+  chatId: null, sel: new Map(), timer: null,
+  open(chatId) {
+    if (!S.chats.get(chatId)?.isGroup) return;
+    this.chatId = chatId; this.sel.clear(); this.chips();
+    $('gadd-search').value = ''; $('gadd-results').innerHTML = ''; $('gadd-error').textContent = '';
+    showModal('gadd-modal');
+    $('gadd-search').focus();
+  },
+  chips() {
+    $('gadd-chips').innerHTML = '';
+    for (const [id, name] of this.sel) {
+      const s = document.createElement('span');
+      s.className = 'chip'; s.textContent = name + ' ×';
+      s.onclick = () => { this.sel.delete(id); this.chips(); };
+      $('gadd-chips').appendChild(s);
+    }
+    $('gadd-save').disabled = !this.sel.size;
+  },
+  async search() {
+    const term = $('gadd-search').value.trim(), chat = S.chats.get(this.chatId);
+    if (!term || !chat) return ($('gadd-results').innerHTML = '');
+    try {
+      const users = await api(`/users/search?q=${encodeURIComponent(term)}`);
+      if (term !== $('gadd-search').value.trim()) return;
+      rememberUsers(users);
+      $('gadd-results').innerHTML = '';
+      for (const u of users) {
+        const inside = chat.members.some((m) => m.id === u.id);
+        const li = document.createElement('li');
+        if (inside) li.className = 'disabled';
+        li.innerHTML = `<span class="avatar"></span><div class="info"><div class="name">${esc(u.displayName)}</div><div class="preview">@${esc(u.username)}${inside ? ' · ya está en el grupo' : ''}</div></div>`;
+        setAvatar(li.querySelector('.avatar'), u.displayName, u.id);
+        if (!inside) li.onclick = () => { this.sel.set(u.id, u.displayName); this.chips(); };
+        $('gadd-results').appendChild(li);
+      }
+      if (!users.length) $('gadd-results').innerHTML = '<p class="hint center">No encontré a nadie con ese nombre</p>';
+    } catch (e) { $('gadd-error').textContent = e.message; }
+  },
+  async save() {
+    if (!this.sel.size) return;
+    $('gadd-save').disabled = true; $('gadd-error').textContent = '';
+    try {
+      const chat = await api(`/chats/${this.chatId}/members`, { method: 'POST', json: { userIds: [...this.sel.keys()] } });
+      onChatUpdated(chat);
+      hideModal('gadd-modal');
+      Info.head();
+      toastInfo(this.sel.size > 1 ? 'Miembros agregados' : 'Miembro agregado');
+    } catch (e) { $('gadd-error').textContent = e.message; $('gadd-save').disabled = false; }
+  },
+  bind() {
+    $('gadd-search').oninput = () => { clearTimeout(this.timer); this.timer = setTimeout(() => this.search(), 250); };
+    $('gadd-cancel').onclick = () => hideModal('gadd-modal');
+    $('gadd-form').onsubmit = (e) => { e.preventDefault(); this.save(); };
+  },
+};
+GroupAdd.bind();
 
 // ======================= Dejar presionado un mensaje: reenviar, copiar, compartir =======================
 const MsgMenu = {

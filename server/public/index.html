@@ -223,7 +223,10 @@
         <div id="info-items"></div>
         <button id="info-more" class="load-more hidden">Ver más</button>
       </div>
-      <div id="info-members-card" class="info-card"><small id="info-members-title"></small><ul id="info-members" class="list"></ul></div>
+      <div id="info-members-card" class="info-card"><small id="info-members-title"></small>
+        <button id="info-add" class="member-add"><span class="ic"><svg viewBox="0 0 24 24"><path d="M15 12a4 4 0 1 0-4-4 4 4 0 0 0 4 4zm-9-2V7H4v3H1v2h3v3h2v-3h3v-2zm9 4c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z"/></svg></span>Agregar miembros</button>
+        <ul id="info-members" class="list"></ul></div>
+      <button id="info-leave" class="info-leave hidden"><svg viewBox="0 0 24 24"><path d="M10.1 15.6 11.5 17l5-5-5-5-1.4 1.4 2.6 2.6H3v2h9.7zM19 3H5a2 2 0 0 0-2 2v4h2V5h14v14H5v-4H3v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"/></svg>Salir del grupo</button>
     </div>
   </section>
 
@@ -237,6 +240,18 @@
       <label>Nombre del grupo<input id="gedit-name" maxlength="60" required></label>
       <p id="gedit-error" class="error"></p>
       <div class="row"><button type="button" id="gedit-cancel" class="ghost">Cancelar</button><button type="submit" id="gedit-save">Guardar</button></div>
+    </form>
+  </div>
+
+  <!-- Agregar miembros a un grupo -->
+  <div id="gadd-modal" class="modal hidden">
+    <form id="gadd-form" class="modal-card">
+      <h2>Agregar miembros</h2>
+      <input id="gadd-search" placeholder="Buscar personas" autocomplete="off">
+      <div id="gadd-chips" class="chips"></div>
+      <ul id="gadd-results" class="list small"></ul>
+      <p id="gadd-error" class="error"></p>
+      <div class="row"><button type="button" id="gadd-cancel" class="ghost">Cancelar</button><button type="submit" id="gadd-save">Agregar</button></div>
     </form>
   </div>
 

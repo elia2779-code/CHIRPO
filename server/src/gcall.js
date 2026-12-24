@@ -49,7 +49,13 @@ export function setupGroupCalls(io) {
     await broadcast(chatId);
   }
 
-  return function onConnection(socket) {
+  // Cuando sacan a alguien de un grupo: sale de la llamada de ese grupo
+  onConnection.kick = async (chatId, userId) => {
+    const sid = rooms.get(chatId)?.peers.get(userId);
+    if (sid) await leave(chatId, userId, sid);
+  };
+  return onConnection;
+  function onConnection(socket) {
     const me = socket.user.id;
 
     // Llamadas de grupo en curso en mis chats (al abrir la app)

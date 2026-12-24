@@ -4,7 +4,7 @@ import multer from 'multer';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
-import { q, mapMessage, isMember, memberIds, getChatsForUser, contactIds } from './db.js';
+import { q, mapMessage, isMember, memberIds, getChatsForUser, contactIds, adminOf } from './db.js';
 import { endPendingCall, getPendingCall } from './calls.js';
 import { signToken, requireAuth } from './auth.js';
 
@@ -304,6 +304,54 @@ export function apiRouter(io) {
     await q('UPDATE chats SET avatar_url=NULL WHERE id=$1', [chat.id]);
     removeOldAvatar(chat.avatar_url);
     res.json(await groupChanged(chat.id, req.user.id, 'quitó la foto del grupo'));
+  });
+
+  // ---------- Miembros del grupo: cualquiera agrega; solo el admin quita; cualquiera puede salir ----------
+  const names = (list) => (list.length > 1 ? list.slice(0, -1).join(', ') + ' y ' + list[list.length - 1] : list[0]);
+
+  r.post('/chats/:id/members', async (req, res) => {
+    const chat = await groupOf(req, res);
+    if (!chat) return;
+    const ids = [...new Set((req.body.userIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 50);
+    if (!ids.length) return res.status(400).json({ error: 'Elige a quién agregar' });
+    // Entran sin mensajes pendientes por leer: lo anterior lo ven, pero no les llega como nuevo
+    const { rows: added } = await q(
+      `INSERT INTO chat_members (chat_id, user_id, last_delivered, last_read)
+       SELECT $1, u.id, COALESCE((SELECT max(id) FROM messages WHERE chat_id=$1), 0), COALESCE((SELECT max(id) FROM messages WHERE chat_id=$1), 0)
+       FROM users u WHERE u.id = ANY($2::int[])
+       ON CONFLICT DO NOTHING
+       RETURNING user_id, (SELECT display_name FROM users WHERE id = user_id) AS name`,
+      [chat.id, ids]
+    );
+    if (!added.length) return res.status(400).json({ error: 'Esas personas ya están en el grupo' });
+    const result = await groupChanged(chat.id, req.user.id, `agregó a ${names(added.map((a) => a.name))}`);
+    for (const a of added) {
+      const [c] = await getChatsForUser(a.user_id, chat.id);
+      io.to(`user:${a.user_id}`).emit('chat:new', c);
+    }
+    res.json(result);
+  });
+
+  r.delete('/chats/:id/members/:userId', async (req, res) => {
+    const chat = await groupOf(req, res);
+    if (!chat) return;
+    const me = req.user.id, who = Number(req.params.userId);
+    if (!(await isMember(chat.id, who))) return res.status(404).json({ error: 'Esa persona ya no está en el grupo' });
+    if (who !== me && (await adminOf(chat.id)) !== me) return res.status(403).json({ error: 'Solo el administrador del grupo puede quitar miembros' });
+    const { rows } = await q('SELECT display_name FROM users WHERE id=$1', [who]);
+    const text = who === me ? 'salió del grupo' : `quitó a ${rows[0]?.display_name || 'un miembro'}`;
+    // El aviso se escribe antes de sacarlo, así le llega también a quien se va
+    await groupChanged(chat.id, me, text);
+    await q('DELETE FROM chat_members WHERE chat_id=$1 AND user_id=$2', [chat.id, who]);
+    await io.kickFromChat?.(chat.id, who);
+    io.to(`user:${who}`).emit('chat:removed', { chatId: chat.id, name: chat.name, self: who === me });
+    const rest = await memberIds(chat.id);
+    if (!rest.length) { await q('DELETE FROM chats WHERE id=$1', [chat.id]); removeOldAvatar(chat.avatar_url); } // nadie queda: se borra el grupo
+    for (const uid of rest) {
+      const [c] = await getChatsForUser(uid, chat.id);
+      io.to(`user:${uid}`).emit('chat:updated', c);
+    }
+    res.json({ ok: true });
   });
 
   // ---------- Archivos (fotos, audios, documentos) ----------

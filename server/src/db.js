@@ -54,11 +54,23 @@ export async function memberIds(chatId) {
   return rows.map((r) => r.user_id);
 }
 
+// Quién administra un grupo: quien lo creó; si ya no está, el miembro más antiguo
+export async function adminOf(chatId) {
+  const { rows } = await q(
+    `SELECT m.user_id FROM chat_members m JOIN chats c ON c.id = m.chat_id WHERE m.chat_id=$1
+     ORDER BY (m.user_id = c.created_by) DESC, m.joined_at, m.user_id LIMIT 1`,
+    [chatId]
+  );
+  return rows[0]?.user_id ?? null;
+}
+
 // Devuelve un chat con sus miembros y último mensaje, visto por userId
 export async function getChatsForUser(userId, chatId = null) {
   const { rows } = await q(
     `SELECT c.id, c.is_group, c.name, c.created_at, c.avatar_url, c.created_by,
        (SELECT display_name FROM users WHERE id = c.created_by) AS created_by_name,
+       (SELECT user_id FROM chat_members WHERE chat_id = c.id
+          ORDER BY (user_id = c.created_by) DESC, joined_at, user_id LIMIT 1) AS admin_id,
        (SELECT json_agg(json_build_object(
            'id', u.id, 'username', u.username, 'displayName', u.display_name,
            'lastSeen', u.last_seen, 'avatarUrl', u.avatar_url, 'about', u.about,
@@ -83,6 +95,7 @@ export async function getChatsForUser(userId, chatId = null) {
       avatarUrl: r.avatar_url || null,
       createdBy: r.created_by,
       createdByName: r.created_by_name || null,
+      adminId: r.is_group ? r.admin_id : null,
       members: (r.members || []).map((m) => ({ ...m, lastDelivered: Number(m.lastDelivered), lastRead: Number(m.lastRead) })),
       lastMessage: r.last_message ? mapMessage(r.last_message) : null,
       unread: r.unread,

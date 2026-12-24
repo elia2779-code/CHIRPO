@@ -11,6 +11,11 @@ const MAX_TEXT = 4000;
 export function setupSocket(io) {
   const walkie = setupWalkie(io);
   const groupCalls = setupGroupCalls(io);
+  // Lo usa la API al quitar a alguien de un grupo
+  io.kickFromChat = async (chatId, userId) => {
+    await walkie.kick(chatId, userId).catch(console.error);
+    await groupCalls.kick(chatId, userId).catch(console.error);
+  };
 
   io.use((socket, next) => {
     try {

@@ -142,7 +142,10 @@ export function setupWalkie(io) {
     }, 600);
   }
 
-  return function onConnection(socket) {
+  // Cuando sacan a alguien de un grupo: se le apaga el walkie de ese chat
+  onConnection.kick = (chatId, userId) => turnOff(chatId, userId);
+  return onConnection;
+  function onConnection(socket) {
     const me = socket.user.id;
 
     // Estado de todos mis chats (para pintar quién tiene el walkie encendido)

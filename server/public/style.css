@@ -413,3 +413,14 @@ svg { width: 24px; height: 24px; fill: currentColor; display: block; }
 .tile.muted .tmic { display: flex; }
 .tile.waiting { opacity: .7; }
 .gcall .call-controls { left: 0; right: 0; justify-content: center; }
+
+/* Miembros del grupo: agregar, quitar y salir */
+.member-add { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 0; color: var(--dark); font-size: 15px; font-weight: 500; border-bottom: 1px solid var(--line); text-align: left; }
+.member-add .ic { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--accent); }
+.member-add svg { width: 22px; height: 22px; fill: #fff; }
+#info-members .kick { align-self: center; flex: none; padding: 6px 12px; border-radius: 16px; color: var(--red); background: #fdecef; font-size: 13px; font-weight: 500; }
+.info-leave { display: flex; align-items: center; justify-content: center; gap: 8px; width: calc(100% - 32px); margin: 0 16px 24px; padding: 14px; border-radius: 12px; background: #fff; color: var(--red); font-size: 15px; font-weight: 500; }
+.info-leave svg { width: 20px; height: 20px; fill: currentColor; }
+.modal-card .list li.disabled { cursor: default; opacity: .55; }
+.modal-card .list li.disabled:hover { background: none; }
+#gadd-save:disabled { opacity: .5; }
